@@ -38,7 +38,7 @@ import unicodedata
 import http.client
 import urllib.request
 import urllib.error
-from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urljoin, urlparse
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -599,11 +599,98 @@ def gh_doc(repo, path, token):
     return base64.b64decode(r["content"]), r["sha"]
 
 
-def gh_ghi(repo, path, noi_dung: bytes, msg, token, sha=None):
+# ---------------------------------------------------------------- tệp gốc sang kho riêng theo quý (TAY 0.5.3)
+# Bạn chốt 03/12/2026: kho vlncn-laocai đã 1,9 GB sau 5 tuần đọc egov1 (GitHub khuyên dưới 1 GB, rất nên dưới 5 GB),
+# trong đó chữ chỉ ~130 MB, còn lại là PDF, Word. Từ nay tệp gốc dưới theo-doi/ đi sang kho RIÊNG TƯ chứa tệp gốc,
+# mỗi quý một kho (quý 4/2026 dùng kho-van-ban-sct đang trống; sau đó kho-van-ban-sct-<năm>q<quý>), giữ nguyên
+# đường dẫn. Kho vlncn-laocai chỉ nhận thêm chữ. CHỐT AN TOÀN: kho quý chưa có, không riêng tư, hoặc token của bot
+# chưa ghi được thì đẩy về vlncn-laocai như cũ (không mất tệp), ghi lý do vào KHO_GOC_TT để nhịp tim báo.
+# Tắt hẳn trên một máy: "tep_goc_kho_rieng": false trong config.json.
+KHO_GOC_DAU = "kho-van-ban-sct"
+DUOI_TEP_GOC = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rar", ".zip", ".7z")
+KHO_GOC_TT = {}                 # {"kho", "ok", "ly_do", "luc"} - tay.py đưa vào nhịp tim
+_KHO_GOC_NHO = {}               # {tên kho: (dùng được?, giờ kiểm)}
+
+
+def kho_tep_goc(hom=None) -> str:
+    """Tên kho tệp gốc của quý chứa ngày `hom`. Hàm thuần."""
+    hom = hom or date.today()
+    if (hom.year, hom.month) <= (2026, 12):
+        return KHO_GOC_DAU
+    return f"{KHO_GOC_DAU}-{hom.year}q{(hom.month - 1) // 3 + 1}"
+
+
+def la_tep_goc(repo, path) -> bool:
+    """Tệp gốc (PDF, Word, Excel, tệp nén) dưới theo-doi/ của kho vlncn-laocai. inbox/, du-thao/ không tính
+    (workflow đọc tại chỗ). `path` có thể đã mã hóa URL (tay.py). Hàm thuần."""
+    p = unquote(str(path)).lower()
+    return repo == REPO_TRI_THUC and p.startswith("theo-doi/") and p.endswith(DUOI_TEP_GOC)
+
+
+def _kho_goc_ghi_tt(kho, ok, ly_do=""):
+    _KHO_GOC_NHO[kho] = (ok, time.time())
+    KHO_GOC_TT.clear()
+    KHO_GOC_TT.update(kho=kho, ok=ok, ly_do=str(ly_do)[:160], luc=datetime.now().isoformat(timespec="minutes"))
+    if not ok:
+        log(f"  [tệp gốc] chưa dùng được kho {kho} ({str(ly_do)[:120]}) - đẩy về {REPO_TRI_THUC} như cũ")
+
+
+def kho_goc_dung_duoc(token) -> str:
+    """Tên kho tệp gốc quý này nếu kho có thật và RIÊNG TƯ; không thì "" (đẩy như cũ). Kết quả tốt nhớ suốt
+    lượt chạy; kết quả xấu 1 giờ sau kiểm lại (Bạn vừa tạo kho, vừa thêm quyền cho token thì tự nhận)."""
+    try:
+        if doc_config().get("tep_goc_kho_rieng", True) is False:
+            return ""
+    except Exception:
+        pass
+    kho = kho_tep_goc()
+    nho = _KHO_GOC_NHO.get(kho)
+    if nho and (nho[0] or time.time() - nho[1] < 3600):
+        return kho if nho[0] else ""
+    try:
+        r = gh("GET", f"https://api.github.com/repos/{GITHUB_OWNER}/{kho}", token=token)
+    except Exception as e:
+        _kho_goc_ghi_tt(kho, False, f"không hỏi được GitHub: {e!r}")
+        return ""
+    if not r:
+        _kho_goc_ghi_tt(kho, False, "chưa có kho hoặc token của bot chưa được thêm kho này")
+        return ""
+    if r.get("private") is not True:
+        _kho_goc_ghi_tt(kho, False, "kho KHÔNG riêng tư - không đẩy tệp gốc vào")
+        return ""
+    _kho_goc_ghi_tt(kho, True)
+    return kho
+
+
+def _gh_ghi_tho(repo, path, noi_dung: bytes, msg, token, sha=None):
     body = {"message": msg, "content": base64.b64encode(noi_dung).decode(), "branch": "main"}
     if sha:
         body["sha"] = sha
     return gh("PUT", f"https://api.github.com/repos/{GITHUB_OWNER}/{repo}/contents/{path}", body, token)
+
+
+def _gh_ghi_goc(kho, path, noi_dung: bytes, msg, token):
+    """Ghi một tệp gốc vào kho quý; đã có tệp cùng đường dẫn (422) thì lấy sha của nó rồi ghi đè."""
+    try:
+        return _gh_ghi_tho(kho, path, noi_dung, msg, token)
+    except RuntimeError as e:
+        if "422" not in str(e):
+            raise
+    r = gh("GET", f"https://api.github.com/repos/{GITHUB_OWNER}/{kho}/contents/{path}?ref=main", token=token)
+    if not (isinstance(r, dict) and r.get("sha")):
+        raise RuntimeError(f"GitHub 422 khi ghi {path} vào {kho} mà không lấy được sha")
+    return _gh_ghi_tho(kho, path, noi_dung, msg, token, r["sha"])
+
+
+def gh_ghi(repo, path, noi_dung: bytes, msg, token, sha=None):
+    if la_tep_goc(repo, path):
+        kho = kho_goc_dung_duoc(token)
+        if kho:
+            try:
+                return _gh_ghi_goc(kho, path, noi_dung, msg, token)
+            except Exception as e:
+                _kho_goc_ghi_tt(kho, False, f"ghi lỗi: {e!r}")
+    return _gh_ghi_tho(repo, path, noi_dung, msg, token, sha)
 
 
 def gh_ghi_de(repo, path, noi_dung: bytes, msg, token):
@@ -3831,7 +3918,7 @@ def _egov_khao_sat_tren(ctx, page, thu_muc: Path):
     return buoc
 
 
-def gh_mot_commit(repo, tep: dict, msg, token, lan_thu=4):
+def _gh_mot_commit_tho(repo, tep: dict, msg, token, lan_thu=4):
     """Ghi nhiều tệp {đường dẫn trong kho: bytes} trong MỘT commit (Git Data API: blob -> tree -> commit -> ref).
     Vụ 29/10/2026: đẩy từng tệp tạo hàng trăm commit/lượt, mỗi commit kích hoạt Vercel (75% dung lượng 10 GB,
     triển khai lỗi). Ref đổi giữa chừng (máy khác vừa đẩy) thì làm lại từ ref mới. Trả số tệp đã ghi."""
@@ -3857,6 +3944,24 @@ def gh_mot_commit(repo, tep: dict, msg, token, lan_thu=4):
                 raise
             time.sleep(2 + lan * 3)
     return 0
+
+
+def gh_mot_commit(repo, tep: dict, msg, token, lan_thu=4):
+    """Như _gh_mot_commit_tho, nhưng tệp gốc dưới theo-doi/ đi sang kho tệp gốc của quý (một commit riêng ở kho đó);
+    kho đó chưa dùng được hoặc ghi lỗi thì mọi tệp về `repo` như cũ. Trả tổng số tệp đã ghi."""
+    if not tep:
+        return 0
+    goc = {d: nd for d, nd in tep.items() if la_tep_goc(repo, d)}
+    so_goc = 0
+    if goc:
+        kho = kho_goc_dung_duoc(token)
+        if kho:
+            try:
+                so_goc = _gh_mot_commit_tho(kho, goc, msg, token, lan_thu)
+                tep = {d: nd for d, nd in tep.items() if d not in goc}
+            except Exception as e:
+                _kho_goc_ghi_tt(kho, False, f"ghi lỗi: {e!r}")
+    return so_goc + (_gh_mot_commit_tho(repo, tep, msg, token, lan_thu) if tep else 0)
 
 
 def _day_thu_muc(token, thu_muc: Path, duong_kho, msg, repo=REPO_TRI_THUC):
