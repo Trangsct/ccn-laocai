@@ -132,6 +132,19 @@ try {
     if (-not $ChayThu) { pause; exit 1 }
 }
 
+# ------------------------------------------------------------------ 5b. Khong cho may ngu khi cam dien
+# Ban yeu cau 03/12/2026: bot phai chay khong phu thuoc viec Ban bat. May ngu la TAY dung (may ban im tu 27/11).
+# Chi doi che do KHI CAM DIEN (ac); chay pin giu nguyen. Khong can quyen Administrator; loi thi bao, khong dung bo cai.
+try {
+    & powercfg.exe /change standby-timeout-ac 0   2>$null | Out-Null
+    $maNgu = $LASTEXITCODE
+    & powercfg.exe /change hibernate-timeout-ac 0 2>$null | Out-Null
+    if ($maNgu -eq 0) { Tot 'Da tat che do ngu khi cam dien (man hinh van tu tat nhu cu).' }
+    else { Loi 'Khong tat duoc che do ngu. Lam tay: Settings - System - Power - Sleep - chon Never.' }
+} catch {
+    Loi "Khong tat duoc che do ngu: $($_.Exception.Message). Lam tay: Settings - System - Power - Sleep - chon Never."
+}
+
 if ($ChayThu) {
     Tieu-De 'Chay thu tay.py --chay-thu'
     & python "$BotDir\tay.py" --chay-thu
@@ -149,6 +162,7 @@ if ($dang) { Tot 'TAY DANG CHAY.' } else { Loi 'Chua thay tay.py chay. Xem log t
 Write-Host ''
 Write-Host '============================================================'
 Write-Host '   TU GIO TRO DI'
+Write-Host '   - De may bat, cam dien. Mo may + dang nhap Windows la TAY tu chay; cu 30 phut tu kiem tra, chet thi tu bat lai.'
 Write-Host '   - Chua dang nhap Data360X tren may nay thi bam dup dang-nhap-lan-dau.bat mot lan.'
 Write-Host '   - TAY tu giu phien moi gio 07-17h, tu quet 30 ngay thu Tu (hoac khi qua 7 ngay chua quet),'
 Write-Host '     va lam moi yeu cau Claude ghi vao yeu-cau/ cua kho vlncn-laocai.'
