@@ -288,6 +288,17 @@ giây xem lại, Bạn rời máy là làm ngay. (4) Bước `mo-web` (chỉ htt
 `ranh_giay` để Claude trên web chọn máy. Phía gửi: `scripts/tay_man_hinh.py` kho vlncn-laocai (`may`, `chup`, `gui`, `ket-qua`) — chỉ dùng git,
 commit đúng một tệp lên main bằng `mktree --missing` (không nạp cả cây: kho có tên tệp Windows không cho, và clone `--filter=blob:none`).
 
+**TAY 0.5.3–0.5.4 (03/12/2026, Bạn chốt cấu trúc mới: kho riêng tư + máy chủ MCP điều phối, bản gốc cũ phải xuất được ngay).**
+Kho vlncn-laocai đã 1,9 GB (chữ chỉ ~130 MB). Tệp gốc (.pdf .doc .docx .xls .xlsx .ppt .pptx .rar .zip .7z) dưới `theo-doi/` được
+`gh_ghi`, `gh_mot_commit` đưa sang kho RIÊNG TƯ chứa tệp gốc, giữ nguyên đường dẫn; chữ, `inbox/`, `du-thao/` ở lại. Chọn kho theo
+dung lượng (`chon_kho_goc`, hàm thuần có phép thử): `kho-van-ban-sct`, rồi `-2`, `-3`…; kho đầu tiên dưới 3,5 GB; mọi kho đầy mà chưa
+có kho kế thì dùng kho cuối tới 4,5 GB và báo "cần tạo kho <tên>" ở ô `kho_goc` của nhịp tim. Không có kho dùng được: tệp gốc lượt
+quét ngày về vlncn-laocai như cũ (không mất tệp). 0.5.4: lượt bê văn bản cũ và lượt gom nay đẩy cả tệp gốc (≤ 40 MB) khi có kho tệp
+gốc; riêng bê văn bản cũ dùng `goc_chi_kho_rieng=True` (không vào được kho tệp gốc thì tệp chỉ nằm trên máy, không làm phình kho chính).
+`day_tep_goc` (yêu cầu `{"loai": "day-tep-goc", "phut": 30}`, và 15 phút đầu mỗi lượt bê văn bản cũ) đẩy bù tệp gốc đã cất ở OneDrive
+"Kho van ban SCT" từ 30/10/2026; sổ `bot-profile\day-tep-goc.json`. Máy chủ sct-mcp tìm bản gốc theo cây tệp của các kho này (công cụ
+`lay_tep_goc`). Tắt trên một máy: `"tep_goc_kho_rieng": false` trong config.json.
+
 **Vercel dựng lại cả trang web mỗi lần sửa bot (phát hiện 19/11/2026, Vercel báo dùng 75% dung lượng 10 GB).** `.vercelignore` có dòng `.git`
 nên bước `ignoreCommand` không còn kho git → `git rev-parse` lỗi → luôn dựng: mỗi bản TAY tạo 2 lượt dựng (preview + production) của toàn bộ
 trang (~100 MB), 27 lượt trong 7 ngày. Đã bỏ dòng `.git` khỏi `.vercelignore`; `ignoreCommand` (≤ 256 ký tự) nay: có git thì so tệp đổi

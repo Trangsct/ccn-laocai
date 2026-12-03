@@ -352,7 +352,8 @@ def gom_tri_thuc(ctx, page, van_ban, token, tu_ngay, toi_da=TOI_DA_PDF_MOI_LUOT)
                         goi, ten_chinh = dong_goi_ho_so(vb, ten_goc, pdf, dinh_kem, dau)
                     # Văn bản từng vụ việc (không mang quy định): kho chỉ nhận CHỮ để không phình (từ 15/11/2026 tải mọi văn
                     # bản thuộc lĩnh vực, tới 120 văn bản một lượt). Giữ tệp .md/.txt; bản scan không có chữ chỉ giữ khi <= 3 MB.
-                    if not mang_quy_dinh(vb):
+                    # 0.5.4: đã có kho tệp gốc riêng tư thì đưa cả tệp gốc (Bạn cần xuất bản gốc được ngay).
+                    if not mang_quy_dinh(vb) and not kho_goc_dung_duoc(token):
                         goi = [(t, d) for t, d in goi
                                if t.lower().endswith((".md", ".txt")) or (t == ten_chinh and len(d) <= 3 * 1024 * 1024)]
                         if ten_chinh and not any(t == ten_chinh for t, _ in goi):
@@ -599,25 +600,46 @@ def gh_doc(repo, path, token):
     return base64.b64decode(r["content"]), r["sha"]
 
 
-# ---------------------------------------------------------------- tệp gốc sang kho riêng theo quý (TAY 0.5.3)
+# ---------------------------------------------------------------- tệp gốc sang kho riêng tư (TAY 0.5.3, 0.5.4)
 # Bạn chốt 03/12/2026: kho vlncn-laocai đã 1,9 GB sau 5 tuần đọc egov1 (GitHub khuyên dưới 1 GB, rất nên dưới 5 GB),
-# trong đó chữ chỉ ~130 MB, còn lại là PDF, Word. Từ nay tệp gốc dưới theo-doi/ đi sang kho RIÊNG TƯ chứa tệp gốc,
-# mỗi quý một kho (quý 4/2026 dùng kho-van-ban-sct đang trống; sau đó kho-van-ban-sct-<năm>q<quý>), giữ nguyên
-# đường dẫn. Kho vlncn-laocai chỉ nhận thêm chữ. CHỐT AN TOÀN: kho quý chưa có, không riêng tư, hoặc token của bot
-# chưa ghi được thì đẩy về vlncn-laocai như cũ (không mất tệp), ghi lý do vào KHO_GOC_TT để nhịp tim báo.
+# trong đó chữ chỉ ~130 MB, còn lại là PDF, Word. Tệp gốc dưới theo-doi/ đi sang các kho RIÊNG TƯ chứa tệp gốc, giữ
+# nguyên đường dẫn; kho vlncn-laocai chỉ nhận thêm chữ. 0.5.4: chọn kho theo DUNG LƯỢNG thay cho theo quý (lượt bê văn
+# bản cũ nay cũng đẩy tệp gốc, một quý có thể vượt 5 GB): kho-van-ban-sct, rồi kho-van-ban-sct-2, -3...; dùng kho đầu
+# tiên còn dưới KHO_GOC_NGUONG_GB. Mọi kho đã có đều đầy mà chưa có kho kế: dùng tiếp kho cuối tới KHO_GOC_TRAN_GB và
+# báo "cần tạo kho <tên>". CHỐT AN TOÀN: không có kho nào dùng được (chưa tạo, không riêng tư, token chưa ghi được, đầy)
+# thì tệp gốc của lượt quét ngày về vlncn-laocai như cũ (không mất tệp), lý do ghi vào KHO_GOC_TT để nhịp tim báo.
 # Tắt hẳn trên một máy: "tep_goc_kho_rieng": false trong config.json.
 KHO_GOC_DAU = "kho-van-ban-sct"
+KHO_GOC_TOI_DA = 30             # số kho tối đa dò tên
+KHO_GOC_NGUONG_GB = 3.5         # kho vượt mức này thì chuyển sang kho kế
+KHO_GOC_TRAN_GB = 4.5           # kho cuối vượt mức này mà chưa có kho kế thì thôi không đẩy tệp gốc vào nữa
+TEP_GOC_TOI_DA_MB = 40          # tệp gốc lớn hơn thì không đưa lên GitHub (giữ trên máy, xem trên egov1)
 DUOI_TEP_GOC = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rar", ".zip", ".7z")
 KHO_GOC_TT = {}                 # {"kho", "ok", "ly_do", "luc"} - tay.py đưa vào nhịp tim
-_KHO_GOC_NHO = {}               # {tên kho: (dùng được?, giờ kiểm)}
+_KHO_GOC_NHO = {}               # {"chon": (tên kho hoặc "", giờ kiểm)}
 
 
-def kho_tep_goc(hom=None) -> str:
-    """Tên kho tệp gốc của quý chứa ngày `hom`. Hàm thuần."""
-    hom = hom or date.today()
-    if (hom.year, hom.month) <= (2026, 12):
-        return KHO_GOC_DAU
-    return f"{KHO_GOC_DAU}-{hom.year}q{(hom.month - 1) // 3 + 1}"
+def ten_kho_goc(so: int) -> str:
+    """Tên kho tệp gốc thứ `so` (1 = kho đầu). Hàm thuần."""
+    return KHO_GOC_DAU if so <= 1 else f"{KHO_GOC_DAU}-{so}"
+
+
+def chon_kho_goc(ds) -> tuple:
+    """ds = [(tên, riêng tư?, dung lượng KB)] các kho ĐÃ CÓ, theo thứ tự tên. Trả (kho dùng, lời nhắn).
+    Kho dùng "" = không có kho nào dùng được. Hàm thuần (máy ảo Windows thử được)."""
+    if not ds:
+        return "", f"chưa có kho {ten_kho_goc(1)} hoặc token của bot chưa được thêm kho này"
+    for ten, rieng, _ in ds:
+        if rieng is not True:
+            return "", f"kho {ten} KHÔNG riêng tư - không đẩy tệp gốc vào"
+    for ten, _, kb in ds:
+        if kb < KHO_GOC_NGUONG_GB * 1024 * 1024:
+            return ten, ""
+    ke = ten_kho_goc(len(ds) + 1)
+    ten, _, kb = ds[-1]
+    if kb < KHO_GOC_TRAN_GB * 1024 * 1024:
+        return ten, f"kho {ten} sắp đầy ({kb / 1024 / 1024:.1f} GB) - cần tạo kho {ke}"
+    return "", f"các kho tệp gốc đã đầy - cần tạo kho {ke}"
 
 
 def la_tep_goc(repo, path) -> bool:
@@ -628,37 +650,38 @@ def la_tep_goc(repo, path) -> bool:
 
 
 def _kho_goc_ghi_tt(kho, ok, ly_do=""):
-    _KHO_GOC_NHO[kho] = (ok, time.time())
+    _KHO_GOC_NHO["chon"] = (kho if ok else "", time.time())
     KHO_GOC_TT.clear()
     KHO_GOC_TT.update(kho=kho, ok=ok, ly_do=str(ly_do)[:160], luc=datetime.now().isoformat(timespec="minutes"))
     if not ok:
-        log(f"  [tệp gốc] chưa dùng được kho {kho} ({str(ly_do)[:120]}) - đẩy về {REPO_TRI_THUC} như cũ")
+        log(f"  [tệp gốc] chưa dùng được kho tệp gốc ({str(ly_do)[:120]})")
+    elif ly_do:
+        log(f"  [tệp gốc] {ly_do}")
 
 
 def kho_goc_dung_duoc(token) -> str:
-    """Tên kho tệp gốc quý này nếu kho có thật và RIÊNG TƯ; không thì "" (đẩy như cũ). Kết quả tốt nhớ suốt
-    lượt chạy; kết quả xấu 1 giờ sau kiểm lại (Bạn vừa tạo kho, vừa thêm quyền cho token thì tự nhận)."""
+    """Tên kho tệp gốc đang dùng; "" nếu không có kho nào dùng được. Kết quả tốt nhớ 6 giờ (rồi xem lại dung lượng);
+    kết quả xấu 1 giờ sau kiểm lại (Bạn vừa tạo kho, vừa thêm quyền cho token thì tự nhận)."""
     try:
         if doc_config().get("tep_goc_kho_rieng", True) is False:
             return ""
     except Exception:
         pass
-    kho = kho_tep_goc()
-    nho = _KHO_GOC_NHO.get(kho)
-    if nho and (nho[0] or time.time() - nho[1] < 3600):
-        return kho if nho[0] else ""
+    nho = _KHO_GOC_NHO.get("chon")
+    if nho and time.time() - nho[1] < (6 * 3600 if nho[0] else 3600):
+        return nho[0]
+    ds = []
     try:
-        r = gh("GET", f"https://api.github.com/repos/{GITHUB_OWNER}/{kho}", token=token)
+        for so in range(1, KHO_GOC_TOI_DA + 1):
+            r = gh("GET", f"https://api.github.com/repos/{GITHUB_OWNER}/{ten_kho_goc(so)}", token=token)
+            if not r:
+                break
+            ds.append((ten_kho_goc(so), r.get("private"), int(r.get("size") or 0)))
     except Exception as e:
-        _kho_goc_ghi_tt(kho, False, f"không hỏi được GitHub: {e!r}")
+        _kho_goc_ghi_tt(ten_kho_goc(1), False, f"không hỏi được GitHub: {e!r}")
         return ""
-    if not r:
-        _kho_goc_ghi_tt(kho, False, "chưa có kho hoặc token của bot chưa được thêm kho này")
-        return ""
-    if r.get("private") is not True:
-        _kho_goc_ghi_tt(kho, False, "kho KHÔNG riêng tư - không đẩy tệp gốc vào")
-        return ""
-    _kho_goc_ghi_tt(kho, True)
+    kho, nhan = chon_kho_goc(ds)
+    _kho_goc_ghi_tt(kho or (ds[-1][0] if ds else ten_kho_goc(1)), bool(kho), nhan)
     return kho
 
 
@@ -3946,9 +3969,11 @@ def _gh_mot_commit_tho(repo, tep: dict, msg, token, lan_thu=4):
     return 0
 
 
-def gh_mot_commit(repo, tep: dict, msg, token, lan_thu=4):
-    """Như _gh_mot_commit_tho, nhưng tệp gốc dưới theo-doi/ đi sang kho tệp gốc của quý (một commit riêng ở kho đó);
-    kho đó chưa dùng được hoặc ghi lỗi thì mọi tệp về `repo` như cũ. Trả tổng số tệp đã ghi."""
+def gh_mot_commit(repo, tep: dict, msg, token, lan_thu=4, goc_chi_kho_rieng=False):
+    """Như _gh_mot_commit_tho, nhưng tệp gốc dưới theo-doi/ đi sang kho tệp gốc (một commit riêng ở kho đó); kho đó
+    chưa dùng được hoặc ghi lỗi thì mọi tệp về `repo` như cũ. goc_chi_kho_rieng=True (lượt bê văn bản cũ, đẩy bù từ
+    máy): tệp gốc CHỈ vào kho tệp gốc, không vào được thì bỏ khỏi commit (vẫn còn trên máy), không làm phình `repo`.
+    Trả tổng số tệp đã ghi."""
     if not tep:
         return 0
     goc = {d: nd for d, nd in tep.items() if la_tep_goc(repo, d)}
@@ -3961,6 +3986,8 @@ def gh_mot_commit(repo, tep: dict, msg, token, lan_thu=4):
                 tep = {d: nd for d, nd in tep.items() if d not in goc}
             except Exception as e:
                 _kho_goc_ghi_tt(kho, False, f"ghi lỗi: {e!r}")
+        if goc_chi_kho_rieng:
+            tep = {d: nd for d, nd in tep.items() if d not in goc}
     return so_goc + (_gh_mot_commit_tho(repo, tep, msg, token, lan_thu) if tep else 0)
 
 
@@ -4797,9 +4824,65 @@ def _lay_lui_day(cho_ghi: dict, muc_moi: dict, token, ghi_chu, tien_to="Bê văn
             elif not dm[i].get("tep"):
                 dm[i].update({k: v for k, v in m.items() if v not in ("", None, [])})
         tep[duong] = json.dumps(dm, ensure_ascii=False, indent=1).encode()
-    so = gh_mot_commit(REPO_TRI_THUC, tep, f"{tien_to}: {ghi_chu}", token)
+    so = gh_mot_commit(REPO_TRI_THUC, tep, f"{tien_to}: {ghi_chu}", token, goc_chi_kho_rieng=True)
     cho_ghi.clear()
     muc_moi.clear()
+    return so
+
+
+def tep_goc_cho_day(goc_may: Path, da_day) -> list:
+    """Tệp gốc trong <kho trên máy>/<năm 4 chữ số>/ chưa đẩy lên GitHub: [(đường dẫn trong kho, Path)], mới trước.
+    Chỉ nhận đuôi tệp gốc, bỏ tệp quá lớn. Hàm thuần theo thư mục (máy ảo Windows thử được)."""
+    ra = []
+    if not goc_may.is_dir():
+        return ra
+    for tm in sorted(goc_may.iterdir(), reverse=True):
+        if not (tm.is_dir() and re.fullmatch(r"(19|20)\d\d", tm.name)):
+            continue
+        for f in sorted(tm.iterdir()):
+            duong = f"{THU_MUC_TRI_THUC}/{tm.name}/{f.name}"
+            if f.is_file() and f.name.lower().endswith(DUOI_TEP_GOC) and duong not in da_day \
+                    and 0 < f.stat().st_size <= TEP_GOC_TOI_DA_MB * 1024 * 1024:
+                ra.append((duong, f))
+    return ra
+
+
+def day_tep_goc(so_phut=20, toi_da=600, moi_goi=25) -> int:
+    """Đẩy bù lên kho tệp gốc riêng tư các tệp gốc lượt bê văn bản cũ đã cất trên máy (OneDrive "Kho van ban SCT")
+    từ 30/10/2026 - trước 0.5.4 chỉ CHỮ lên GitHub. Nhớ tệp đã đẩy ở bot-profile/day-tep-goc.json. Trả số tệp đã đẩy;
+    -1 nếu chưa có kho tệp gốc dùng được."""
+    token = doc_config().get("github_token", "")
+    if not token or not kho_goc_dung_duoc(token):
+        log("[đẩy tệp gốc] chưa có kho tệp gốc dùng được - không đẩy")
+        return -1
+    so_tep = BOT_HOME / "day-tep-goc.json"
+    try:
+        da_day = set(json.loads(so_tep.read_text(encoding="utf-8")))
+    except Exception:
+        da_day = set()
+    cho = tep_goc_cho_day(_lay_lui_kho_goc(), da_day)[:toi_da]
+    het_luc, so = time.time() + so_phut * 60, 0
+    for i in range(0, len(cho), moi_goi):
+        if time.time() > het_luc or not kho_goc_dung_duoc(token):
+            break
+        goi = {}
+        for duong, f in cho[i:i + moi_goi]:
+            try:
+                goi[duong] = f.read_bytes()
+            except Exception as e:                    # tệp OneDrive chưa tải về máy, đang bị khóa...
+                log(f"  [đẩy tệp gốc] không đọc được {f.name}:", str(e)[:100])
+        if not goi:
+            continue
+        try:
+            n = gh_mot_commit(REPO_TRI_THUC, goi, f"Tệp gốc từ máy: +{len(goi)} tệp", token, goc_chi_kho_rieng=True)
+        except Exception as e:
+            log("  [đẩy tệp gốc] đẩy lỗi, lượt sau làm tiếp:", str(e)[:150])
+            break
+        if n:
+            so += n
+            da_day.update(goi)
+            so_tep.write_text(json.dumps(sorted(da_day), ensure_ascii=False), encoding="utf-8")
+    log(f"[đẩy tệp gốc] đã đẩy {so} tệp, còn {max(0, len(tep_goc_cho_day(_lay_lui_kho_goc(), da_day)))} tệp chờ")
     return so
 
 
@@ -4816,6 +4899,10 @@ def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None):
     if not token:
         log("Chưa có github_token trong config.json")
         return 2
+    try:
+        day_tep_goc(so_phut=15)                    # 0.5.4: mỗi đêm đẩy bù một ít tệp gốc đã cất trên máy
+    except Exception as e:
+        log("[bê văn bản cũ] đẩy bù tệp gốc lỗi (bỏ qua):", str(e)[:150])
     tt_tep = BOT_HOME / "lay-lui.json"
     tt = _lay_lui_doc_trang_thai(tt_tep)
     xong = tt.setdefault("xong", {})               # khóa -> đường dẫn .md | "mat" | "loi: ..."
@@ -4933,6 +5020,10 @@ def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None):
                                + (f"{kho_goc}\\{nam}\\{ten_chinh}" if cat_goc else "mở trên egov1") + ")*\n").encode()))
                 for t, b in md:
                     cho_ghi[f"{thu_muc}/{t}"] = b
+                if kho_goc_dung_duoc(token):        # 0.5.4: tệp gốc lên kho tệp gốc riêng tư để xuất được ngay
+                    for t, b in goi:
+                        if not t.lower().endswith(".md") and len(b) <= TEP_GOC_TOI_DA_MB * 1024 * 1024:
+                            cho_ghi[f"{thu_muc}/{t}"] = b
                 if cat_goc:
                     try:
                         (kho_goc / str(nam)).mkdir(parents=True, exist_ok=True)
