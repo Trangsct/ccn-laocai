@@ -26,6 +26,7 @@ Tệp yêu cầu (Claude hoặc workflow yeu-cau.yml ghi):
   {"loai": "quet", "ngay": 30}
   {"loai": "viec", "ngay": 30}                                     # việc chờ xử lý trên egov1
   {"loai": "khao-sat"}                                             # ghi cấu trúc egov1 lên theo-doi/egov/soi/
+  {"loai": "day-tep-goc", "phut": 30}                              # đẩy bù tệp gốc trên máy lên kho tệp gốc riêng tư
   {"loai": "lay-lui", "tu_ngay": "01/01/2025"}                     # bê văn bản cũ (mặc định chạy mỗi đêm 22:15-05:30)
   {"loai": "giu-phien"}
   {"loai": "lich-lanh-dao"}                                        # tải Lịch Lãnh đạo Sở (tự chạy 06:20 thứ Hai–Sáu)
@@ -73,7 +74,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.3 (03/12/2026)"
+PHIEN_BAN = "0.5.4 (03/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -452,6 +453,9 @@ def lam_viec(botd, gh: GitHub, loai: str, yc: dict, chay_thu=False) -> str:
                 ghi_trang_thai(lay_lui_luc="")                 # vòng sau (10 phút) làm tiếp lượt đêm
             return f"bê văn bản cũ: tạm dừng để làm yêu cầu trong hàng đợi (mã {ma}), vòng sau làm tiếp"
         return f"bê văn bản cũ egov1: mã {ma} (tối đa {gio:.1f} giờ), nhật ký trên máy {BOT_HOME / 'lay-lui.json'}"
+    if loai == "day-tep-goc":                                  # 0.5.4: đẩy bù tệp gốc trên máy lên kho tệp gốc riêng tư
+        so = botd.day_tep_goc(so_phut=int(yc.get("phut") or 30), toi_da=int(yc.get("toi_da") or 600))
+        return "chưa có kho tệp gốc dùng được" if so < 0 else f"đã đẩy {so} tệp gốc lên kho tệp gốc"
     if loai == "lich-lanh-dao":
         ghi_trang_thai(lich_ldao_luc=datetime.now().isoformat(timespec="minutes"))
         return tai_lich_lanh_dao(gh, botd)
@@ -993,42 +997,84 @@ def chay_thu(botd):
     assert not duoc_nhan(so, "B", "lay-lui", t0) and duoc_nhan(so, "B", "lay-lui", datetime(2026, 11, 16, 7, 30))
     assert L(datetime(2026, 11, 16, 6, 30), {"giu_phien_luc": "2026-11-16T06:01", **gop_moc({}, {
         "viec_luc": "2026-11-16T05:54", "quet_luc": "2026-11-16T06:10"})}) == []      # máy B bật sau: không làm lại
-    # 0.5.3 (03/12/2026): tệp gốc dưới theo-doi/ sang kho riêng theo quý; chữ, inbox/, du-thao/ ở lại kho chính.
-    assert botd.kho_tep_goc(date(2026, 12, 3)) == "kho-van-ban-sct" and botd.kho_tep_goc(date(2027, 1, 1)) == "kho-van-ban-sct-2027q1"
-    assert botd.kho_tep_goc(date(2027, 6, 30)) == "kho-van-ban-sct-2027q2" and botd.kho_tep_goc(date(2028, 10, 1)) == "kho-van-ban-sct-2028q4"
+    # 0.5.3, 0.5.4 (03/12/2026): tệp gốc dưới theo-doi/ sang kho riêng tư, chọn kho theo dung lượng; chữ, inbox/, du-thao/ ở lại.
+    GB = 1024 * 1024
+    assert botd.ten_kho_goc(1) == "kho-van-ban-sct" and botd.ten_kho_goc(3) == "kho-van-ban-sct-3"
+    assert botd.chon_kho_goc([])[0] == "" and botd.chon_kho_goc([("kho-van-ban-sct", False, 0)])[0] == ""
+    assert botd.chon_kho_goc([("kho-van-ban-sct", True, 0)]) == ("kho-van-ban-sct", "")
+    assert botd.chon_kho_goc([("kho-van-ban-sct", True, 4 * GB), ("kho-van-ban-sct-2", True, 1 * GB)]) == ("kho-van-ban-sct-2", "")
+    k, nhan = botd.chon_kho_goc([("kho-van-ban-sct", True, 4 * GB)])
+    assert k == "kho-van-ban-sct" and "kho-van-ban-sct-2" in nhan, (k, nhan)
+    k, nhan = botd.chon_kho_goc([("kho-van-ban-sct", True, 5 * GB), ("kho-van-ban-sct-2", True, 5 * GB)])
+    assert k == "" and "kho-van-ban-sct-3" in nhan, (k, nhan)
+    assert botd.chon_kho_goc([("kho-van-ban-sct", True, 5 * GB), ("kho-van-ban-sct-2", None, 0)])[0] == ""
     assert botd.la_tep_goc("vlncn-laocai", "theo-doi/2026/7803_SCT-CN.PDF") and botd.la_tep_goc("vlncn-laocai", "theo-doi/yeu-cau/a%20b/x__dk1.docx")
     assert not botd.la_tep_goc("vlncn-laocai", "theo-doi/2026/7803_SCT-CN.md") and not botd.la_tep_goc("vlncn-laocai", "inbox/6674_GP-SCT.pdf")
     assert not botd.la_tep_goc("vlncn-laocai", "du-thao/x/kem-theo/a.pdf") and not botd.la_tep_goc("ccn-laocai", "theo-doi/2026/a.pdf")
     assert not botd.la_tep_goc("vlncn-laocai", "theo-doi/man-hinh/x/1.jpg") and not botd.la_tep_goc("vlncn-laocai", "theo-doi/danh-muc-2026.json")
-    da_goi, gh_cu, cfg_cu = [], botd.gh, botd.doc_config
+    da_goi, cay, gh_cu, cfg_cu, kich_co = [], [], botd.gh, botd.doc_config, {"kb": 100}
 
     def _gh_gia(method, url, body=None, token=None):
-        da_goi.append((method, url.split("/repos/Trangsct/")[-1]))
-        if method == "GET" and url.endswith("/kho-van-ban-sct"):
-            return {"private": True}
-        if method == "PUT" and "/kho-van-ban-sct/" in url and "hong" in url:
+        duoi = url.split("/repos/Trangsct/")[-1]
+        da_goi.append((method, duoi))
+        if method == "GET" and duoi == "kho-van-ban-sct":
+            return {"private": True, "size": kich_co["kb"]}
+        if method == "GET" and duoi.startswith("kho-van-ban-sct-"):
+            return None
+        if method == "PUT" and duoi.startswith("kho-van-ban-sct/") and "hong" in url:
             raise RuntimeError("GitHub 403: b'Resource not accessible'")
-        return {"content": {"sha": "x"}}
+        if "/git/blobs" in url:
+            return {"sha": "b"}
+        if "/git/ref/heads" in url:
+            return {"object": {"sha": "c"}}
+        if "/git/commits/" in url:
+            return {"tree": {"sha": "t"}}
+        if url.endswith("/git/trees"):
+            if duoi.startswith("kho-van-ban-sct/") and any("hong" in x["path"] for x in body["tree"]):
+                raise RuntimeError("GitHub 403: b'Resource not accessible'")
+            cay.append((duoi.split("/")[0], sorted(x["path"] for x in body["tree"])))
+            return {"sha": "t2"}
+        return {"sha": "x", "content": {"sha": "x"}}
     try:
         botd.gh, botd.doc_config = _gh_gia, (lambda: {})
         botd._KHO_GOC_NHO.clear()
-        if botd.kho_tep_goc() == "kho-van-ban-sct":
-            botd.gh_ghi("vlncn-laocai", "theo-doi/2026/1_SCT-CN.pdf", b"a", "thu", "t")
-            assert da_goi[-1] == ("PUT", "kho-van-ban-sct/contents/theo-doi/2026/1_SCT-CN.pdf"), da_goi
-            botd.gh_ghi("vlncn-laocai", "theo-doi/2026/1_SCT-CN.md", b"a", "thu", "t")
-            assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/1_SCT-CN.md"), da_goi
-            botd.gh_ghi("vlncn-laocai", "theo-doi/2026/hong.pdf", b"a", "thu", "t")          # kho quý ghi lỗi: về kho chính
-            assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/hong.pdf") and botd.KHO_GOC_TT.get("ok") is False, da_goi
-            botd.gh_ghi("vlncn-laocai", "theo-doi/2026/2_SCT-CN.pdf", b"a", "thu", "t")      # đang nhớ kết quả xấu: không thử lại ngay
-            assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/2_SCT-CN.pdf"), da_goi
-            botd._KHO_GOC_NHO.clear()
-            botd.doc_config = lambda: {"tep_goc_kho_rieng": False}                           # công tắc tắt trên máy
-            botd.gh_ghi("vlncn-laocai", "theo-doi/2026/3_SCT-CN.pdf", b"a", "thu", "t")
-            assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/3_SCT-CN.pdf"), da_goi
+        botd.gh_ghi("vlncn-laocai", "theo-doi/2026/1_SCT-CN.pdf", b"a", "thu", "t")
+        assert da_goi[-1] == ("PUT", "kho-van-ban-sct/contents/theo-doi/2026/1_SCT-CN.pdf"), da_goi
+        botd.gh_ghi("vlncn-laocai", "theo-doi/2026/1_SCT-CN.md", b"a", "thu", "t")
+        assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/1_SCT-CN.md"), da_goi
+        n = botd.gh_mot_commit("vlncn-laocai", {"theo-doi/2026/a.md": b"1", "theo-doi/2026/a.pdf": b"2",
+                                                "theo-doi/danh-muc-2026.json": b"3", "theo-doi/2026/a__dk1.docx": b"4"}, "thu", "t")
+        assert n == 4 and cay == [("kho-van-ban-sct", ["theo-doi/2026/a.pdf", "theo-doi/2026/a__dk1.docx"]),
+                                  ("vlncn-laocai", ["theo-doi/2026/a.md", "theo-doi/danh-muc-2026.json"])], (n, cay)
+        botd.gh_ghi("vlncn-laocai", "theo-doi/2026/hong.pdf", b"a", "thu", "t")          # kho tệp gốc ghi lỗi: về kho chính
+        assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/hong.pdf") and botd.KHO_GOC_TT.get("ok") is False, da_goi
+        botd.gh_ghi("vlncn-laocai", "theo-doi/2026/2_SCT-CN.pdf", b"a", "thu", "t")      # đang nhớ kết quả xấu: không thử lại ngay
+        assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/2_SCT-CN.pdf"), da_goi
+        botd._KHO_GOC_NHO.clear(); cay.clear()
+        n = botd.gh_mot_commit("vlncn-laocai", {"theo-doi/2025/b.md": b"1", "theo-doi/2025/hong.pdf": b"2"}, "thu", "t",
+                               goc_chi_kho_rieng=True)                                   # bê văn bản cũ: tệp gốc không rơi về kho chính
+        assert n == 1 and cay == [("vlncn-laocai", ["theo-doi/2025/b.md"])], (n, cay)
+        botd._KHO_GOC_NHO.clear(); cay.clear(); kich_co["kb"] = 5 * GB                   # kho đầy, chưa có kho kế
+        n = botd.gh_mot_commit("vlncn-laocai", {"theo-doi/2025/c.md": b"1", "theo-doi/2025/c.pdf": b"2"}, "thu", "t",
+                               goc_chi_kho_rieng=True)
+        assert n == 1 and cay == [("vlncn-laocai", ["theo-doi/2025/c.md"])] and "kho-van-ban-sct-2" in botd.KHO_GOC_TT.get("ly_do", ""), (n, cay, botd.KHO_GOC_TT)
+        botd._KHO_GOC_NHO.clear(); kich_co["kb"] = 100
+        botd.doc_config = lambda: {"tep_goc_kho_rieng": False}                           # công tắc tắt trên máy
+        botd.gh_ghi("vlncn-laocai", "theo-doi/2026/3_SCT-CN.pdf", b"a", "thu", "t")
+        assert da_goi[-1] == ("PUT", "vlncn-laocai/contents/theo-doi/2026/3_SCT-CN.pdf"), da_goi
     finally:
         botd.gh, botd.doc_config = gh_cu, cfg_cu
         botd._KHO_GOC_NHO.clear()
         botd.KHO_GOC_TT.clear()
+    import tempfile
+    with tempfile.TemporaryDirectory() as tm_thu:                                        # tệp gốc trên máy chờ đẩy bù
+        g = Path(tm_thu)
+        (g / "2025").mkdir(); (g / "ghi-chu").mkdir()
+        (g / "2025" / "12_SCT-CN.pdf").write_bytes(b"x"); (g / "2025" / "12_SCT-CN__dk1.docx").write_bytes(b"x")
+        (g / "2025" / "rong.pdf").write_bytes(b""); (g / "2025" / "anh.jpg").write_bytes(b"x")
+        (g / "ghi-chu" / "rieng.pdf").write_bytes(b"x")
+        cho = [d for d, _ in botd.tep_goc_cho_day(g, {"theo-doi/2025/12_SCT-CN__dk1.docx"})]
+        assert cho == ["theo-doi/2025/12_SCT-CN.pdf"], cho
     # 0.5.0 (22/11/2026): màn hình. Chỉ kiểm bước và điều kiện nhận, không bấm, không gõ.
     mh = nap_man_hinh()
     b = mh.kiem_buoc([{"lam": "chup"}, {"lam": "bam", "x": 640, "y": 300, "lan": 2}, {"lam": "go", "chu": "Sở Công Thương\n"},
