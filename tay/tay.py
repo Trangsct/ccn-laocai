@@ -78,7 +78,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.5 (05/12/2026)"
+PHIEN_BAN = "0.5.6 (05/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -1036,13 +1036,26 @@ def chay_thu(botd):
     assert not la_yeu_cau_tu_dong("2026-12-04_2302-bu-gp.json", {"loai": "man-hinh"})
     uu = botd.uu_tien_thanh_bang({"uu_tien": [{"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026"},
                                               {"so_ky_hieu": "0461/KH-UBND", "ngay_ban_hanh": ""}]})
-    xep = lambda vb: botd.lay_lui_thu_tu(vb, uu)[:2]
-    assert xep({"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026", "trich_yeu": "Giấy mời họp"}) == (0, 0)
-    assert xep({"so_ky_hieu": "461/KH-UBND", "ngay_ban_hanh": "02/12/2026", "trich_yeu": "x"}) == (0, 1)
-    assert xep({"so_ky_hieu": "1/GM-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Giấy mời: dự hội nghị"})[0] == 3
-    assert xep({"so_ky_hieu": "2/QĐ-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về việc nâng bậc lương trước thời hạn"})[0] == 3
-    assert xep({"so_ky_hieu": "3/SCT-CN", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về kho vật liệu nổ công nghiệp"})[0] == 1
-    assert xep({"so_ky_hieu": "4/SNV", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về việc sắp xếp trụ sở"})[0] == 2
+    xep = lambda vb: botd.lay_lui_thu_tu(vb, uu)[:3]
+    assert xep({"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026", "trich_yeu": "Giấy mời họp"}) == (3, 0, 0)
+    assert xep({"so_ky_hieu": "461/KH-UBND", "ngay_ban_hanh": "02/12/2026", "trich_yeu": "x"}) == (1, 0, 1)
+    assert xep({"so_ky_hieu": "1/GM-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Giấy mời: dự hội nghị"})[:2] == (9, 3)
+    assert xep({"so_ky_hieu": "2/QĐ-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về việc nâng bậc lương trước thời hạn"})[:2] == (9, 3)
+    assert xep({"so_ky_hieu": "3/SCT-CN", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về kho vật liệu nổ công nghiệp"})[:2] == (3, 1)
+    assert xep({"so_ky_hieu": "4/SNV", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về việc sắp xếp trụ sở"})[:2] == (3, 2)
+    # 0.5.6: loại văn bản trước nhóm — QĐ ngoài danh sách vẫn tải trước công văn trong danh sách ưu tiên
+    tl = botd.tang_loai
+    assert tl({"so_ky_hieu": "7489/GP-SCT"}) == 0 and tl({"so_ky_hieu": "47/GCN-SCT"}) == 0
+    assert tl({"so_ky_hieu": "5/GXN-SCT"}) == 0 and tl({"so_ky_hieu": "1", "loai": "Giấy Phép"}) == 0
+    assert tl({"so_ky_hieu": "3628/QĐ-UBND"}) == 1 and tl({"so_ky_hieu": "6636/TTr-SCT"}) == 1
+    assert tl({"so_ky_hieu": "572/BC-UBND"}) == 1 and tl({"so_ky_hieu": "699/TB-UBND"}) == 1
+    assert tl({"so_ky_hieu": "12/2026/QĐ-UBND"}) == 1 and tl({"so_ky_hieu": "x", "loai": "Quyết định QPPL"}) == 1
+    assert tl({"so_ky_hieu": "10349/UBND-TH"}) == 3 and tl({"so_ky_hieu": "7485/SCT-CN", "loai": "Công văn"}) == 3
+    assert tl({"so_ky_hieu": "16/NQ-HĐND"}) == 2 and tl({"so_ky_hieu": "9/BB-SCT", "loai": "Biên bản"}) == 2
+    k = lambda vb: botd.lay_lui_thu_tu(vb, uu)
+    qd = {"so_ky_hieu": "8/QĐ-SCT", "ngay_ban_hanh": "01/01/2025", "trich_yeu": "Về việc phê duyệt kế hoạch"}
+    cv = {"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026", "trich_yeu": "Về hạ tầng"}
+    assert k(qd) < k(cv) < k({"so_ky_hieu": "1/GM-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Giấy mời họp"})
     assert botd.lay_lui_cua_may("a|b", None) and botd.lay_lui_cua_may("a|b", (1, 0))
     ks = [f"{i}/SCT-CN|01/12/2026" for i in range(400)]
     a = [k for k in ks if botd.lay_lui_cua_may(k, (2, 0))]
