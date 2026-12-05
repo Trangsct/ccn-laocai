@@ -20,3 +20,6 @@ Thumbs.db
 
 # Bo file .bat cua bot (bot/) khoi luat *.bat o tren
 !bot/*.bat
+# tệp do tay.py --chay-thu tạo khi chạy trên Linux (đường dẫn kiểu Windows thành tên thư mục)
+C:*/
+**/C:*
