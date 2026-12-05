@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import zlib
 import http.client
 import urllib.request
 import urllib.error
@@ -4780,6 +4781,66 @@ def _lay_lui_khoa(vb):
     return f"{vb.get('so_ky_hieu', '')}|{vb.get('ngay_ban_hanh', '')}"
 
 
+# TAY 0.5.5 (Bạn chốt 05/12/2026 "nhất trí, làm đi": lấy có chọn lọc, đủ căn cứ cho plugin, không lấy đều 14.600 văn bản).
+# Thứ tự lấy: (0) danh sách ưu tiên uu-tien-lay.json trên nhánh chi-muc của kho riêng tư (máy sinh bởi scripts/uu_tien_lay.py
+# ở kho đó: việc egov1 còn mở, văn bản của hồ sơ đang theo dõi, văn bản được văn bản thuộc lĩnh vực dẫn tới), (1) văn bản thuộc
+# lĩnh vực, (2) văn bản khác, (3) văn bản ít giá trị tra cứu (giấy mời, lịch, nhân sự, thi đua, đảng, đoàn thể, mời thầu).
+LAY_LUI_IT_GIA_TRI = ("giay moi", "moi hop", "moi du", "lich cong tac", "lich lam viec", "nghi phep", "bo nhiem", "nang bac luong",
+                      "luong truoc thoi han", "khen thuong", "ky luat", "tuyen dung", "thi dua", "cong doan", "doan thanh nien",
+                      "chi bo", "dang uy", "dang vien", "moi thau", "chao gia", "bao gia", "nghi le", "nghi tet")
+
+
+def khoa_so(sk):
+    """'10349/UBND-KT' -> '10349/ubnd-kt' (bỏ dấu, bỏ khoảng trắng, bỏ số 0 đầu) - cùng cách với uu_tien_lay.khoa_sk."""
+    return re.sub(r"^0+(?=\d)", "", re.sub(r"\s+", "", bo_dau(sk)))
+
+
+def lay_lui_doc_uu_tien(token):
+    """{khóa 'số|ngày' hoặc số ký hiệu đã chuẩn hóa: thứ hạng} từ uu-tien-lay.json (nhánh chi-muc). Lỗi -> {} (lấy như cũ)."""
+    url = f"https://api.github.com/repos/{GITHUB_OWNER}/{REPO_TRI_THUC}/contents/uu-tien-lay.json?ref=chi-muc"
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw",
+                                                   "X-GitHub-Api-Version": "2022-11-28"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            d = json.loads(r.read())
+    except Exception as e:
+        log("[bê văn bản cũ] chưa đọc được danh sách ưu tiên (lấy theo lĩnh vực):", str(e)[:120])
+        return {}
+    return uu_tien_thanh_bang(d)
+
+
+def uu_tien_thanh_bang(d):
+    """Thuần túy: nội dung uu-tien-lay.json -> {khóa: thứ hạng}; khóa là 'số|ngày' và (khi chưa có) số ký hiệu chuẩn hóa."""
+    bang = {}
+    for i, x in enumerate((d or {}).get("uu_tien") or []):
+        sk = x.get("so_ky_hieu") or ""
+        if not sk:
+            continue
+        bang.setdefault(f"{sk}|{x.get('ngay_ban_hanh', '')}", i)
+        bang.setdefault(khoa_so(sk), i)
+    return bang
+
+
+def lay_lui_thu_tu(vb, uu):
+    """Thuần túy: khóa sắp xếp một văn bản trong hàng bê văn bản cũ (nhỏ làm trước)."""
+    moi = -((_egov_ngay(vb) or date.min).toordinal())
+    hang = uu.get(_lay_lui_khoa(vb))
+    if hang is None:
+        hang = uu.get(khoa_so(vb.get("so_ky_hieu") or ""))
+    if hang is not None:
+        return (0, hang, moi)
+    chu = " " + bo_dau(f"{vb.get('trich_yeu', '')} {vb.get('loai', '')}") + " "
+    if any(re.search(rf"\b{w}\b", chu) for w in LAY_LUI_IT_GIA_TRI):
+        return (3, 0, moi)
+    return (1 if xep_linh_vuc(vb) else 2, 0, moi)
+
+
+def lay_lui_cua_may(khoa, phan):
+    """Thuần túy: hai máy chạy song song chia đôi hàng theo băm khóa; phan = (số máy, thứ tự máy này)."""
+    n, i = phan or (1, 0)
+    return n <= 1 or zlib.crc32(khoa.encode("utf-8")) % n == i
+
+
 def _lay_lui_doc_trang_thai(tep: Path) -> dict:
     try:
         d = json.loads(tep.read_text(encoding="utf-8"))
@@ -4886,9 +4947,10 @@ def day_tep_goc(so_phut=20, toi_da=600, moi_goi=25) -> int:
     return so
 
 
-def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None):
+def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None, phan=None):
     """--lay-lui: bê văn bản cũ trên egov1 vào kho riêng tư (chữ) + máy (tệp gốc). Chạy nhiều đêm, nhớ chỗ đã làm.
-    moi_vong: hàm gọi trước mỗi văn bản; trả True thì dừng sớm (TAY nhường cho yêu cầu Bạn/Claude vừa gửi)."""
+    moi_vong: hàm gọi trước mỗi văn bản; trả True thì dừng sớm (TAY nhường cho yêu cầu Bạn/Claude vừa gửi).
+    phan: (số máy, thứ tự máy này) hoặc hàm trả cặp đó (TAY 0.5.5, hai máy cùng bê thì mỗi máy một nửa hàng)."""
     from playwright.sync_api import sync_playwright
     if HE_THONG != "egov":
         log("Bê văn bản cũ chỉ chạy trên egov1 (config he_thong đang là", HE_THONG, ")")
@@ -4968,19 +5030,31 @@ def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None):
                     if nguon == "den" and str(vb.get("da_xem")) == "0" and (_egov_ngay(vb) or date.min) >= han_chua_doc:
                         continue
                     hang.append(vb)
-            # Văn bản thuộc lĩnh vực của Bạn trước, rồi mới tới văn bản khác; trong mỗi nhóm mới trước cũ sau
-            hang.sort(key=lambda v: (not xep_linh_vuc(v), -((_egov_ngay(v) or date.min).toordinal())))
-            log(f"[bê văn bản cũ] còn {len(hang)} văn bản chưa có toàn văn "
-                f"({sum(1 for v in hang if xep_linh_vuc(v))} thuộc lĩnh vực của Bạn); đã xong các lượt trước: {len(xong)}")
+            # 0.5.5: danh sách ưu tiên trước, rồi văn bản thuộc lĩnh vực, văn bản khác, cuối cùng giấy mời / nhân sự / thi đua;
+            # trong mỗi nhóm mới trước cũ sau
+            uu = lay_lui_doc_uu_tien(token)
+            hang.sort(key=lambda v: lay_lui_thu_tu(v, uu))
+            nhom = [lay_lui_thu_tu(v, uu)[0] for v in hang]
+            log(f"[bê văn bản cũ] còn {len(hang)} văn bản chưa có toàn văn: {nhom.count(0)} trong danh sách ưu tiên, "
+                f"{nhom.count(1)} thuộc lĩnh vực, {nhom.count(2)} khác, {nhom.count(3)} giấy mời/nhân sự/thi đua; "
+                f"đã xong các lượt trước: {len(xong)}")
             cho_ghi, muc_moi, lan_day = {}, {}, time.time()
+            phan_cu = None
             for vb in hang:
                 if time.time() > het_luc or (toi_da and da_lam >= toi_da):
                     break
                 if moi_vong and moi_vong():
                     log("[bê văn bản cũ] có yêu cầu mới trong hàng đợi - dừng để TAY làm yêu cầu đó, lát nữa làm tiếp")
                     break
-                da_lam += 1
                 k = _lay_lui_khoa(vb)
+                ph = phan() if callable(phan) else phan
+                if ph != phan_cu:
+                    log(f"[bê văn bản cũ] chia hàng: máy này làm phần {ph[1] + 1}/{ph[0]}" if ph and ph[0] > 1
+                        else "[bê văn bản cũ] một máy làm cả hàng")
+                    phan_cu = ph
+                if not lay_lui_cua_may(k, ph):
+                    continue
+                da_lam += 1
                 nam = (parse_ngay(vb.get("ngay_ban_hanh")) or _egov_ngay(vb) or date.today()).year
                 ten_goc = lam_sach_vn(vb["so_ky_hieu"]) or f"vb-{vb.get('id_data360x') or 'khong-so'}"
                 thu_muc = f"{THU_MUC_TRI_THUC}/{nam}"

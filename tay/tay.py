@@ -16,6 +16,10 @@ Vòng lặp mỗi CHU_KY phút:
        - quét 30 ngày thứ Tư từ 11:30, hoặc bất cứ lúc nào trong giờ làm việc nếu đã quá 7 ngày chưa quét
        - quét 7 ngày mỗi chiều thứ Hai-Sáu từ 16:30 -> Routine Claude 21:07 nâng cấp plugin
        - mỗi đêm 22:15 -> 05:30 (cả cuối tuần): bê văn bản cũ trên egov1 vào kho (bot --lay-lui, 30/10/2026)
+       - 0.5.5 (Bạn chốt 05/12/2026): thêm ban ngày thứ Bảy, Chủ nhật 07:30 -> 21:30; hai máy cùng bật thì máy thứ hai
+         nhận khóa "lay-lui-2" và mỗi máy bê một nửa hàng; lượt bê không nhường cho yêu cầu "lay" TỰ ĐỘNG (bù văn bản đi,
+         bù giấy phép - chính lượt bê cũng lấy các văn bản đó), vẫn nhường yêu cầu Bạn/Claude gửi; thứ tự lấy theo danh
+         sách ưu tiên uu-tien-lay.json (nhánh chi-muc kho riêng tư) rồi lĩnh vực, giấy mời / nhân sự / thi đua sau cùng
   3. hàng đợi yêu cầu: kho riêng tư vlncn-laocai, thư mục yeu-cau/*.json, trang_thai "cho" -> nhận (ghi
      "dang" bằng sha cũ, hai máy không tranh nhau) -> làm -> đẩy kết quả -> ghi "xong"/"loi"
   4. nhịp tim trang-thai/tay.json (nhiều nhất mỗi giờ một lần, và ngay sau mỗi việc)
@@ -74,7 +78,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.4 (03/12/2026)"
+PHIEN_BAN = "0.5.5 (05/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -169,8 +173,20 @@ def ghi_trang_thai(**kv):
 # việc theo lịch sáng phải chờ. Từ 0.4.24 mỗi lượt tối đa 20 việc; phần còn lại lượt sáng hôm sau làm tiếp.
 PHOI_HOP_MOI_LUOT = 20
 LICH_CHUNG = "trang-thai/tay-lich.json"
-MOC_CHUNG = ("viec_luc", "viec_toi_luc", "quet_luc", "quet30_luc", "lich_ldao_luc", "phoi_hop_luc", "lay_lui_luc")
-GIU_CHO_GIO = {"lay-lui": 9}          # việc khác: 3 giờ; quá hạn coi như máy kia chết giữa chừng, máy này nhận lại
+MOC_CHUNG = ("viec_luc", "viec_toi_luc", "quet_luc", "quet30_luc", "lich_ldao_luc", "phoi_hop_luc", "lay_lui_luc",
+             "lay_lui_ngay_luc")
+# việc khác: 3 giờ; quá hạn coi như máy kia chết giữa chừng, máy này nhận lại. Bê văn bản cũ: 15 giờ (lượt ban ngày cuối tuần 14 giờ)
+GIU_CHO_GIO = {"lay-lui": 15, "lay-lui-2": 15}
+# 0.5.5: yêu cầu "lay" do máy tự sinh (bù văn bản đi, bù giấy phép) - lượt bê văn bản cũ không nhường cho chúng
+YEU_CAU_TU_DONG = ("-van-ban-di.json", "-bu-gp.json")
+
+
+def phan_lay_lui(so: dict, may: str, khoa: str, bay_gio: datetime) -> tuple:
+    """Thuần túy: (số máy, thứ tự máy này) khi bê văn bản cũ. Máy giữ khóa kia còn sống thì chia đôi hàng."""
+    kia = "lay-lui-2" if khoa == "lay-lui" else "lay-lui"
+    if not duoc_nhan(so, may, kia, bay_gio):
+        return (2, 0 if khoa == "lay-lui" else 1)
+    return (1, 0)
 
 
 def gop_moc(may_nay: dict, chung: dict) -> dict:
@@ -238,8 +254,9 @@ def nhan_lich(gh, may: str, loai: str) -> bool:
     return True
 
 
-def tra_lich(gh, may: str, loai=None):
-    """Sau việc: ghi mốc của máy này lên sổ chung, bỏ dấu đang làm. Thử 3 lần khi máy kia ghi chen."""
+def tra_lich(gh, may: str, loai=None, ghi_de=()):
+    """Sau việc: ghi mốc của máy này lên sổ chung, bỏ dấu đang làm. Thử 3 lần khi máy kia ghi chen.
+    ghi_de: các mốc máy vừa làm được quyết (kể cả lùi về "": lượt bê văn bản cũ còn làm tiếp)."""
     for _ in range(3):
         try:
             so, sha = _doc_lich_chung(gh)
@@ -247,7 +264,7 @@ def tra_lich(gh, may: str, loai=None):
             moc = dict(so.get("moc") or {})
             for k in MOC_CHUNG:
                 v = tt.get(k) or ""
-                if k == "lay_lui_luc" and loai == "lay-lui":
+                if k in ghi_de:
                     moc[k] = v                                  # máy vừa làm quyết: "" = đêm nay còn làm tiếp
                 elif v > (moc.get(k) or ""):
                     moc[k] = v
@@ -314,10 +331,15 @@ def viec_theo_lich(bay_gio: datetime, tt: dict) -> list:
     if gio_phut >= (22, 15) or gio_phut < LAY_LUI_DUNG:
         if (tt.get("lay_lui_luc") or "")[:10] != dem_cua(bay_gio):
             ra.append(("lay-lui", {}))
+    # 0.5.5: ban ngày thứ Bảy, Chủ nhật 07:30 -> 21:30 cũng bê (Bạn chốt 05/12/2026: lấy nhanh hơn)
+    elif bay_gio.weekday() >= 5 and LAY_LUI_NGAY_TU <= gio_phut < LAY_LUI_NGAY_DUNG:
+        if (tt.get("lay_lui_ngay_luc") or "")[:10] != hom_nay:
+            ra.append(("lay-lui", {"ban_ngay": True}))
     return ra
 
 
 LAY_LUI_DUNG = (5, 30)        # lượt bê văn bản cũ dừng trước lượt việc 05:50
+LAY_LUI_NGAY_TU, LAY_LUI_NGAY_DUNG = (7, 30), (21, 30)     # lượt ban ngày thứ Bảy, Chủ nhật (0.5.5)
 
 
 def dem_cua(bay_gio: datetime) -> str:
@@ -331,6 +353,12 @@ def gio_con_lai_dem(bay_gio: datetime) -> float:
     if dung <= bay_gio:
         dung += timedelta(days=1)
     return (dung - bay_gio).total_seconds() / 3600
+
+
+def gio_con_lai_ngay(bay_gio: datetime) -> float:
+    """Số giờ từ bây giờ tới 21:30 hôm nay (lượt ban ngày cuối tuần)."""
+    dung = bay_gio.replace(hour=LAY_LUI_NGAY_DUNG[0], minute=LAY_LUI_NGAY_DUNG[1], second=0, microsecond=0)
+    return max(0.0, (dung - bay_gio).total_seconds() / 3600)
 
 
 # ---------------------------------------------------------------- GitHub
@@ -427,11 +455,27 @@ def lam_viec(botd, gh: GitHub, loai: str, yc: dict, chay_thu=False) -> str:
     if loai == "lay-lui":
         bay_gio = datetime.now()
         theo_lich = "loai" not in yc                            # yêu cầu trong hàng đợi (ban ngày) không tính lượt đêm
-        if theo_lich:
-            ghi_trang_thai(lay_lui_luc=dem_cua(bay_gio))       # mỗi đêm một lượt, lỗi cũng không thử lại cả đêm
-        gio = min(gio_con_lai_dem(bay_gio), float(yc.get("gio") or 24))
+        ban_ngay = bool(yc.get("ban_ngay"))
+        moc = "lay_lui_ngay_luc" if ban_ngay else "lay_lui_luc"
+        if theo_lich:                                           # mỗi đêm (mỗi ngày cuối tuần) một lượt, lỗi cũng không thử lại
+            ghi_trang_thai(**{moc: bay_gio.strftime("%Y-%m-%d") if ban_ngay else dem_cua(bay_gio)})
+        gio = min(gio_con_lai_ngay(bay_gio) if ban_ngay else gio_con_lai_dem(bay_gio), float(yc.get("gio") or 24))
         if theo_lich and gio < 0.5:                             # lệnh trong hàng đợi: chạy đúng số giờ đã ghi
-            return "bê văn bản cũ: còn dưới 30 phút trước 05:30, để đêm sau"
+            return "bê văn bản cũ: còn dưới 30 phút trước giờ dừng, để lượt sau"
+        khoa = yc.get("khoa_lich") or "lay-lui"
+        phan = {"luc": 0.0, "gia_tri": tuple(yc.get("phan") or (1, 0))}
+
+        def phan_hien_tai():
+            """Hai máy cùng bê: mỗi 10 phút xem máy kia còn giữ khóa không, để chia đôi hay làm cả hàng."""
+            if gh is None or not theo_lich or time.time() - phan["luc"] < CHU_KY_PHUT * 60:
+                return phan["gia_tri"]
+            phan["luc"] = time.time()
+            try:
+                so, _ = _doc_lich_chung(gh)
+                phan["gia_tri"] = phan_lay_lui(so, socket.gethostname(), khoa, datetime.now())
+            except Exception as e:
+                log("Không đọc được lịch chung để chia hàng:", repr(e)[:120])
+            return phan["gia_tri"]
         tu = botd.parse_ngay(yc.get("tu_ngay") or "")
         nhuong = {"luc": time.time(), "co": False}
 
@@ -442,15 +486,15 @@ def lam_viec(botd, gh: GitHub, loai: str, yc: dict, chay_thu=False) -> str:
             if gh is None or time.time() - nhuong["luc"] < CHU_KY_PHUT * 60:
                 return False
             nhuong["luc"] = time.time()
-            nhuong["co"] = co_yeu_cau_cho(gh)
+            nhuong["co"] = co_yeu_cau_cho(gh, bo_tu_dong=True)
             return nhuong["co"]
 
-        ma = botd.lay_lui(tu, so_gio=gio, moi_vong=moi_vong)
+        ma = botd.lay_lui(tu, so_gio=gio, moi_vong=moi_vong, phan=phan_hien_tai)
         day_nhat_ky(gh, f"sau lượt bê văn bản cũ (mã {ma})")
         if nhuong["co"]:
             xu_ly_hang_doi(botd, gh, socket.gethostname())
             if theo_lich:
-                ghi_trang_thai(lay_lui_luc="")                 # vòng sau (10 phút) làm tiếp lượt đêm
+                ghi_trang_thai(**{moc: ""})                    # vòng sau (10 phút) làm tiếp lượt đêm
             return f"bê văn bản cũ: tạm dừng để làm yêu cầu trong hàng đợi (mã {ma}), vòng sau làm tiếp"
         return f"bê văn bản cũ egov1: mã {ma} (tối đa {gio:.1f} giờ), nhật ký trên máy {BOT_HOME / 'lay-lui.json'}"
     if loai == "day-tep-goc":                                  # 0.5.4: đẩy bù tệp gốc trên máy lên kho tệp gốc riêng tư
@@ -779,11 +823,22 @@ def day_nhat_ky(gh, ly_do: str, so_dong=400, so_ngay=2) -> str:
         return f"lỗi {e!r}"
 
 
-def co_yeu_cau_cho(gh: GitHub) -> bool:
-    """Hàng đợi yeu-cau/ có tệp nào đang "cho" không (lượt bê văn bản cũ dài nhiều giờ dùng để nhường)."""
+def la_yeu_cau_tu_dong(ten: str, yc: dict) -> bool:
+    """Thuần túy: yêu cầu "lay" do máy tự sinh (bù văn bản đi, bù giấy phép) - lượt bê văn bản cũ không nhường."""
+    return yc.get("loai") == "lay" and ten.endswith(YEU_CAU_TU_DONG)
+
+
+def co_yeu_cau_cho(gh: GitHub, bo_tu_dong=False) -> bool:
+    """Hàng đợi yeu-cau/ có tệp nào đang "cho" không (lượt bê văn bản cũ dài nhiều giờ dùng để nhường).
+    bo_tu_dong: không tính yêu cầu "lay" máy tự sinh (0.5.5)."""
     try:
         for muc in gh.liet_ke(KHO_VIEC, "yeu-cau"):
             if muc.get("type") == "file" and muc["name"].endswith(".json"):
+                if bo_tu_dong and muc["name"].endswith(YEU_CAU_TU_DONG):
+                    raw, _ = gh.doc(KHO_VIEC, muc["path"])
+                    yc = json.loads(raw) if raw else {}
+                    if isinstance(yc, dict) and la_yeu_cau_tu_dong(muc["name"], yc):
+                        continue
                 raw, _ = gh.doc(KHO_VIEC, muc["path"])
                 yc = json.loads(raw) if raw else {}
                 if isinstance(yc, dict) and yc.get("loai") and yc.get("trang_thai", "cho") == "cho":
@@ -888,14 +943,20 @@ def mot_vong(botd, gh: GitHub, may: str, chay_thu=False) -> bool:
         dong_bo_lich(gh)
     for loai, yc in viec_theo_lich(datetime.now(), doc_trang_thai()):
         chung = loai != "giu-phien" and not chay_thu          # giữ phiên: máy nào giữ phiên máy ấy
+        khoa = loai
         if chung and not nhan_lich(gh, may, loai):
-            continue
+            # 0.5.5: máy kia đang bê văn bản cũ -> máy này nhận khóa thứ hai, mỗi máy một nửa hàng
+            if loai == "lay-lui" and nhan_lich(gh, may, "lay-lui-2"):
+                khoa, yc = "lay-lui-2", {**yc, "khoa_lich": "lay-lui-2", "phan": (2, 1)}
+            else:
+                continue
         try:
-            log(f"Theo lịch: {loai} -> " + lam_viec(botd, gh, loai, yc, chay_thu))
+            log(f"Theo lịch: {khoa} -> " + lam_viec(botd, gh, loai, yc, chay_thu))
         except Exception:
             log("LỖI việc theo lịch:", traceback.format_exc())
         if chung:
-            tra_lich(gh, may, loai)
+            ghi_de = (("lay_lui_ngay_luc",) if yc.get("ban_ngay") else ("lay_lui_luc",)) if loai == "lay-lui" else ()
+            tra_lich(gh, may, khoa, ghi_de)
     da_lam = 0 if chay_thu else xu_ly_hang_doi(botd, gh, may, chay_thu)
     if da_lam:
         tra_lich(gh, may)                                     # việc trong hàng đợi cũng đổi mốc (quét, việc, bật lịch phối hợp)
@@ -934,7 +995,7 @@ def chay_thu(botd):
     assert L(datetime(2026, 10, 2, 5, 55), {"quet_luc": "2026-10-01T16:31", "viec_luc": "2026-10-01T05:51"}) \
         == ["viec", "quet"]                                                                  # 05:55: việc + quét sáng
     assert L(datetime(2026, 10, 2, 5, 40), {"quet_luc": "2026-10-01T16:31", "viec_luc": "2026-10-01T05:51"}) == []
-    assert L(datetime(2026, 10, 3, 9, 0), {"quet_luc": "2026-10-02T16:31"}) == ["giu-phien"]   # thứ Bảy: chỉ giữ phiên
+    assert L(datetime(2026, 10, 3, 9, 0), {"quet_luc": "2026-10-02T16:31"}) == ["giu-phien", "lay-lui"]  # thứ Bảy: + bê ban ngày
     assert L(datetime(2026, 10, 4, 22, 0), {}) == []                                       # Chủ nhật đêm: không làm gì
     assert L(datetime(2026, 10, 2, 9, 0), {"quet_luc": "2026-09-20T11:31", "viec_luc": "2026-10-02T05:51"}) \
         == ["giu-phien", "quet"]                                                            # quá 7 ngày -> quét (7 ngày sáng)
@@ -952,6 +1013,41 @@ def chay_thu(botd):
     assert L(datetime(2026, 10, 31, 2, 0), {"lay_lui_luc": "2026-10-30"}) == []           # cùng đêm 30/10
     assert L(datetime(2026, 11, 1, 1, 0), {"lay_lui_luc": "2026-10-30"}) == ["lay-lui"]   # Chủ nhật rạng sáng
     assert L(datetime(2026, 10, 31, 5, 35), {"lay_lui_luc": "2026-10-29"}) == []          # 05:35 thứ Bảy: hết đêm
+    # 0.5.5: ban ngày thứ Bảy, Chủ nhật 07:30-21:30
+    v = viec_theo_lich(datetime(2026, 12, 6, 7, 40), {"lay_lui_luc": "2026-12-05", "giu_phien_luc": "2026-12-06T07:31"})
+    assert v == [("lay-lui", {"ban_ngay": True})], v
+    assert L(datetime(2026, 12, 6, 7, 20), {"lay_lui_luc": "2026-12-05"}) == []                 # Chủ nhật, chưa tới 07:30
+    assert L(datetime(2026, 12, 6, 12, 0), {"lay_lui_ngay_luc": "2026-12-06", "giu_phien_luc": "2026-12-06T12:01"}) == []
+    assert L(datetime(2026, 12, 6, 21, 40), {"lay_lui_luc": "2026-12-05"}) == []               # Chủ nhật 21:40: nghỉ
+    assert L(datetime(2026, 12, 5, 20, 0), {"lay_lui_ngay_luc": "2026-11-29"}) == ["lay-lui"]  # thứ Bảy: lượt ngày mới
+    assert L(datetime(2026, 12, 7, 9, 0), {"quet_luc": "2026-12-07T05:52", "viec_luc": "2026-12-07T05:51",
+                                           "giu_phien_luc": "2026-12-07T09:01"}) == []            # thứ Hai: không bê ban ngày
+    assert abs(gio_con_lai_ngay(datetime(2026, 12, 6, 7, 30)) - 14.0) < 1e-6 and gio_con_lai_ngay(datetime(2026, 12, 6, 22, 0)) == 0
+    # chia hàng hai máy; yêu cầu tự sinh không làm lượt bê dừng
+    t1 = datetime(2026, 12, 5, 23, 0)
+    so2 = {"dang": {"lay-lui": {"may": "A", "luc": "2026-12-05T22:16"}, "lay-lui-2": {"may": "B", "luc": "2026-12-05T22:26"}}}
+    assert phan_lay_lui(so2, "A", "lay-lui", t1) == (2, 0) and phan_lay_lui(so2, "B", "lay-lui-2", t1) == (2, 1)
+    assert phan_lay_lui({"dang": {"lay-lui": {"may": "A", "luc": "2026-12-05T22:16"}}}, "A", "lay-lui", t1) == (1, 0)
+    assert phan_lay_lui({"dang": {}}, "B", "lay-lui-2", t1) == (1, 0)                          # máy A đã xong / nhường
+    assert not duoc_nhan(so2, "B", "lay-lui", datetime(2026, 12, 6, 12, 0))                    # khóa giữ 15 giờ
+    assert la_yeu_cau_tu_dong("2026-12-05_15240-van-ban-di.json", {"loai": "lay"})
+    assert la_yeu_cau_tu_dong("2026-12-04_2302-bu-gp.json", {"loai": "lay"})
+    assert not la_yeu_cau_tu_dong("2026-12-05_160804-lay-mcp.json", {"loai": "lay"})
+    assert not la_yeu_cau_tu_dong("2026-12-04_2302-bu-gp.json", {"loai": "man-hinh"})
+    uu = botd.uu_tien_thanh_bang({"uu_tien": [{"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026"},
+                                              {"so_ky_hieu": "0461/KH-UBND", "ngay_ban_hanh": ""}]})
+    xep = lambda vb: botd.lay_lui_thu_tu(vb, uu)[:2]
+    assert xep({"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026", "trich_yeu": "Giấy mời họp"}) == (0, 0)
+    assert xep({"so_ky_hieu": "461/KH-UBND", "ngay_ban_hanh": "02/12/2026", "trich_yeu": "x"}) == (0, 1)
+    assert xep({"so_ky_hieu": "1/GM-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Giấy mời: dự hội nghị"})[0] == 3
+    assert xep({"so_ky_hieu": "2/QĐ-SCT", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về việc nâng bậc lương trước thời hạn"})[0] == 3
+    assert xep({"so_ky_hieu": "3/SCT-CN", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về kho vật liệu nổ công nghiệp"})[0] == 1
+    assert xep({"so_ky_hieu": "4/SNV", "ngay_ban_hanh": "01/12/2026", "trich_yeu": "Về việc sắp xếp trụ sở"})[0] == 2
+    assert botd.lay_lui_cua_may("a|b", None) and botd.lay_lui_cua_may("a|b", (1, 0))
+    ks = [f"{i}/SCT-CN|01/12/2026" for i in range(400)]
+    a = [k for k in ks if botd.lay_lui_cua_may(k, (2, 0))]
+    b = [k for k in ks if botd.lay_lui_cua_may(k, (2, 1))]
+    assert not set(a) & set(b) and len(a) + len(b) == 400 and 120 < len(a) < 280, len(a)
     assert abs(gio_con_lai_dem(datetime(2026, 10, 30, 22, 15)) - 7.25) < 1e-6
     assert abs(gio_con_lai_dem(datetime(2026, 10, 31, 4, 30)) - 1.0) < 1e-6
     # phối hợp (11/11/2026): chỉ chạy theo lịch khi Bạn đã bật (phoi_hop_tu_dong), sau lượt việc sáng, trước 08:30
@@ -994,7 +1090,7 @@ def chay_thu(botd):
     so = {"dang": {"quet": {"may": "A", "luc": "2026-11-16T05:55"}, "lay-lui": {"may": "A", "luc": "2026-11-15T22:20"}}}
     assert not duoc_nhan(so, "B", "quet", t0) and duoc_nhan(so, "A", "quet", t0) and duoc_nhan(so, "B", "viec", t0)
     assert duoc_nhan(so, "B", "quet", datetime(2026, 11, 16, 9, 0))                  # máy A chết quá 3 giờ
-    assert not duoc_nhan(so, "B", "lay-lui", t0) and duoc_nhan(so, "B", "lay-lui", datetime(2026, 11, 16, 7, 30))
+    assert not duoc_nhan(so, "B", "lay-lui", t0) and duoc_nhan(so, "B", "lay-lui", datetime(2026, 11, 16, 13, 30))   # 0.5.5: 15 giờ
     assert L(datetime(2026, 11, 16, 6, 30), {"giu_phien_luc": "2026-11-16T06:01", **gop_moc({}, {
         "viec_luc": "2026-11-16T05:54", "quet_luc": "2026-11-16T06:10"})}) == []      # máy B bật sau: không làm lại
     # 0.5.3, 0.5.4 (03/12/2026): tệp gốc dưới theo-doi/ sang kho riêng tư, chọn kho theo dung lượng; chữ, inbox/, du-thao/ ở lại.
