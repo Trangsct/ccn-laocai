@@ -298,7 +298,8 @@ def gom_tri_thuc(ctx, page, van_ban, token, tu_ngay, toi_da=TOI_DA_PDF_MOI_LUOT)
 
     moi, da_tai, loi = [], 0, []
     cho_ghi = {}                                   # đường dẫn -> bytes, đẩy MỘT commit cuối lượt
-    for vb in sorted(van_ban, key=lambda v: (parse_ngay(v["ngay_ban_hanh"]) or date.min), reverse=True):
+    # 0.5.6: giấy phép, GCN, QĐ, KH, TB, TTr, BC trước; công văn sau cùng (chạm trần thì công văn để lượt sau)
+    for vb in sorted(van_ban, key=lambda v: (tang_loai(v), -(parse_ngay(v["ngay_ban_hanh"]) or date.min).toordinal())):
         khoa = f"{vb['so_ky_hieu']}|{vb['ngay_ban_hanh']}"
         if khoa in da_gom:
             continue
@@ -4821,18 +4822,50 @@ def uu_tien_thanh_bang(d):
     return bang
 
 
+# 0.5.6 (Bạn chốt 05/12/2026): "ưu tiên tải giấy phép, giấy chứng nhận, quyết định, kế hoạch, thông báo, tờ trình, báo cáo
+# trước, công văn sẽ lấy sau cùng". Tầng loại: 0 giấy phép, giấy chứng nhận, giấy xác nhận; 1 quyết định, kế hoạch, thông báo,
+# tờ trình, báo cáo; 2 loại khác (nghị quyết, chỉ thị, kết luận, biên bản…); 3 công văn.
+LOAI_TANG = ((0, ("giay phep", "giay chung nhan", "giay xac nhan"), ("gp", "gcn", "gxn")),
+             (1, ("quyet dinh", "ke hoach", "thong bao", "to trinh", "bao cao"), ("qd", "kh", "tb", "ttr", "bc")),
+             (3, ("cong van",), ("cv",)))
+KY_HIEU_LOAI_KHAC = ("nq", "ct", "kl", "hd", "ctr", "bb", "pc", "tc", "gm", "guq", "sy", "ttlt", "tt", "nd", "hdlt", "da", "qc",
+                     "qy", "dt", "pa", "bsy", "bcc", "tl", "gtt", "gnt")
+
+
+def tang_loai(vb):
+    """Thuần túy: tầng loại văn bản (nhỏ tải trước) theo cột loại, không có thì theo ký hiệu ('461/KH-UBND' -> 1,
+    '10349/UBND-TH', '7485/SCT-CN' -> 3 công văn)."""
+    loai = bo_dau(vb.get("loai") or "")
+    if loai:
+        for t, ten, _ in LOAI_TANG:
+            if any(loai.startswith(x) for x in ten):
+                return t
+    m = re.match(r"\s*\d+\s*/\s*(?:\d{4}\s*/\s*)?([^\s/]+)", vb.get("so_ky_hieu") or "")
+    if not m:
+        return 2 if loai else 3
+    dau = bo_dau(m.group(1)).split("-")[0]
+    for t, _, ma in LOAI_TANG:
+        if dau in ma:
+            return t
+    if loai or dau in KY_HIEU_LOAI_KHAC:
+        return 2
+    return 3                       # ký hiệu chỉ có tên cơ quan (UBND-TH, SCT-CN, SNV): công văn
+
+
 def lay_lui_thu_tu(vb, uu):
-    """Thuần túy: khóa sắp xếp một văn bản trong hàng bê văn bản cũ (nhỏ làm trước)."""
+    """Thuần túy: khóa sắp xếp một văn bản trong hàng bê văn bản cũ (nhỏ làm trước):
+    (tầng loại, nhóm, thứ hạng trong danh sách ưu tiên, mới trước). Nhóm: 0 danh sách ưu tiên, 1 thuộc lĩnh vực, 2 khác,
+    3 giấy mời / nhân sự / thi đua — nhóm 3 luôn ở cuối hàng (tầng 9)."""
     moi = -((_egov_ngay(vb) or date.min).toordinal())
+    chu = " " + bo_dau(f"{vb.get('trich_yeu', '')} {vb.get('loai', '')}") + " "
     hang = uu.get(_lay_lui_khoa(vb))
     if hang is None:
         hang = uu.get(khoa_so(vb.get("so_ky_hieu") or ""))
     if hang is not None:
-        return (0, hang, moi)
-    chu = " " + bo_dau(f"{vb.get('trich_yeu', '')} {vb.get('loai', '')}") + " "
+        return (tang_loai(vb), 0, hang, moi)
     if any(re.search(rf"\b{w}\b", chu) for w in LAY_LUI_IT_GIA_TRI):
-        return (3, 0, moi)
-    return (1 if xep_linh_vuc(vb) else 2, 0, moi)
+        return (9, 3, 0, moi)
+    return (tang_loai(vb), 1 if xep_linh_vuc(vb) else 2, 0, moi)
 
 
 def lay_lui_cua_may(khoa, phan):
@@ -5034,9 +5067,12 @@ def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None, phan=N
             # trong mỗi nhóm mới trước cũ sau
             uu = lay_lui_doc_uu_tien(token)
             hang.sort(key=lambda v: lay_lui_thu_tu(v, uu))
-            nhom = [lay_lui_thu_tu(v, uu)[0] for v in hang]
+            nhom = [lay_lui_thu_tu(v, uu)[1] for v in hang]
+            tang = [lay_lui_thu_tu(v, uu)[0] for v in hang]
             log(f"[bê văn bản cũ] còn {len(hang)} văn bản chưa có toàn văn: {nhom.count(0)} trong danh sách ưu tiên, "
-                f"{nhom.count(1)} thuộc lĩnh vực, {nhom.count(2)} khác, {nhom.count(3)} giấy mời/nhân sự/thi đua; "
+                f"{nhom.count(1)} thuộc lĩnh vực, {nhom.count(2)} khác, {nhom.count(3)} giấy mời/nhân sự/thi đua; theo loại "
+                f"{tang.count(0)} giấy phép/GCN, {tang.count(1)} QĐ/KH/TB/TTr/BC, {tang.count(2)} loại khác, "
+                f"{tang.count(3)} công văn (tải sau cùng); "
                 f"đã xong các lượt trước: {len(xong)}")
             cho_ghi, muc_moi, lan_day = {}, {}, time.time()
             phan_cu = None
