@@ -299,6 +299,16 @@ gốc; riêng bê văn bản cũ dùng `goc_chi_kho_rieng=True` (không vào đ�
 "Kho van ban SCT" từ 30/10/2026; sổ `bot-profile\day-tep-goc.json`. Máy chủ sct-mcp tìm bản gốc theo cây tệp của các kho này (công cụ
 `lay_tep_goc`). Tắt trên một máy: `"tep_goc_kho_rieng": false` trong config.json.
 
+**TAY 0.5.5–0.5.6 (05/12/2026).** 0.5.5: hai máy chia đôi hàng bê văn bản cũ (`lay_lui_cua_may`, băm crc32 theo khóa),
+cuối tuần chạy cả ban ngày 07:30–21:30, bot không nhường lượt bê cho yêu cầu `lay` tự sinh (`-van-ban-di.json`, `-bu-gp.json`);
+thứ tự hàng đọc danh sách ưu tiên `uu-tien-lay.json` ở nhánh `chi-muc` kho vlncn-laocai (`scripts/uu_tien_lay.py`: dự thảo đang soạn
+dẫn tới → việc còn mở → hồ sơ đang theo dõi → văn bản lĩnh vực dẫn tới). 0.5.6 (Bạn chốt 05/12/2026: "ưu tiên tải giấy phép, giấy
+chứng nhận, quyết định, kế hoạch, thông báo, tờ trình, báo cáo trước, công văn sẽ lấy sau cùng"): `tang_loai` (hàm thuần) 0 GP/GCN/GXN ·
+1 QĐ/KH/TB/TTr/BC · 2 loại khác · 3 công văn; `lay_lui_thu_tu` = (tầng loại, nhóm, thứ hạng, mới trước) — loại đứng TRƯỚC danh sách
+ưu tiên; giấy mời, nhân sự, thi đua vẫn cuối cùng. Lượt gom hằng ngày cũng xếp theo tầng loại (chạm trần 120 thì công văn để lượt
+sau). `bu_van_ban_di.py` (kho vlncn-laocai) KHÔNG đổi: công văn SCT-CN vẫn ở bậc 1 vì khâu tự đóng việc cần văn bản đi trả lời.
+Chạy `tay.py --chay-thu` trên Linux sinh thư mục rác `tay/C:\du-an/…` — đã chặn trong `.gitignore`, đừng `git add -A` trước khi xóa.
+
 **Vercel dựng lại cả trang web mỗi lần sửa bot (phát hiện 19/11/2026, Vercel báo dùng 75% dung lượng 10 GB).** `.vercelignore` có dòng `.git`
 nên bước `ignoreCommand` không còn kho git → `git rev-parse` lỗi → luôn dựng: mỗi bản TAY tạo 2 lượt dựng (preview + production) của toàn bộ
 trang (~100 MB), 27 lượt trong 7 ngày. Đã bỏ dòng `.git` khỏi `.vercelignore`; `ignoreCommand` (≤ 256 ký tự) nay: có git thì so tệp đổi
