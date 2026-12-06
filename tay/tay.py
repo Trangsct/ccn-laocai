@@ -78,7 +78,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.8 (06/12/2026)"
+PHIEN_BAN = "0.5.9 (06/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -862,77 +862,362 @@ def _tai_cay(gh, duong: str, dich: Path, sau=0):
                 (dich / x["name"]).write_bytes(raw)
 
 
-def ghi_lich_su_ide(gh, may: str, cfg: dict, ep=False) -> str:
-    """Đọc phiên Claude Code trên máy (Antigravity, VS Code, dòng lệnh) mới đổi, ghi vào sổ bộ nhớ chung trên kho riêng tư."""
+# ---------- 0.5.9: hộp thư Drive của chat claude.ai + tệp phiên chat (Bạn chốt 06/12/2026) ----------
+HOP_THU_TEN = "Claude-bo-nho-chung"
+HOP_THU_DO_LAI_GIO = 24        # dò lại chỗ đồng bộ thư mục Drive mỗi ngày một lần
+TEP_CHAT_SO = BOT_HOME / "tep-chat.json"
+TEP_CHAT_DUOI = (".docx", ".doc", ".xlsx", ".xls", ".pdf", ".zip", ".rar", ".7z", ".pptx", ".ppt", ".csv", ".txt", ".md")
+TEP_CHAT_TOI_DA = 25 * 1024 * 1024    # tệp lớn hơn không đẩy (kho riêng tư có hạn dung lượng)
+TEP_CHAT_TIM_NGAY = 7          # tìm một tệp tối đa 7 ngày kể từ lúc thấy tên trong ghi chép, không thấy thì thôi
+TEP_CHAT_MUC_NGAY = 45         # chỉ xét ghi chép chat 45 ngày gần đây
+TEP_CHAT_QUET_CACH_GIO = 3     # quét ổ đĩa tối đa 3 giờ một lần khi còn tệp chưa thấy
+TEP_CHAT_QUET_GIAY = 900       # một lượt quét tối đa 15 phút
+QUET_BO_QUA = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "recycler",
+               "system volume information", "appdata", "node_modules", ".git", "__pycache__", "$windows.~bt",
+               "$windows.~ws", "$winreagent", "recovery", "msocache", "perflogs", "windowsapps", "site-packages",
+               ".cache", ".vscode", ".gradle", ".m2", ".npm", ".nuget", "bot-profile", "chrome-profile"}
+_DAU_MUC_GHI_CHEP = ("việc còn dở", "bạn đã chốt", "claude đã làm", "bạn yêu cầu", "bạn chốt", "ghi chú")
+
+
+def chuan_ten(ten: str) -> str:
+    """Thuần túy: tên tệp so khớp được giữa ghi chép và ổ đĩa (NFC, chữ thường, bỏ ' (1)' trình duyệt thêm khi trùng)."""
+    import unicodedata
+    t = unicodedata.normalize("NFC", str(ten or "")).strip().casefold()
+    t = re.sub(r"\s+", " ", t)
+    return re.sub(r" ?\(\d{1,3}\)(?=\.[^.]+$)", "", t)
+
+
+def ten_tep_tu_ghi_chep(chu: str) -> list:
+    """Thuần túy: các tên tệp ở mục "Tệp, văn bản đã giao" của một ghi chép cuối phiên chat claude.ai."""
+    dong = str(chu or "").splitlines()
+    ra, trong = [], False
+    duoi = "|".join(d.lstrip(".") for d in TEP_CHAT_DUOI)
+    mau = re.compile(r"^(.+?\.(?:%s))(?=$|[\s(),;]|\.\s*$)" % duoi, re.I)
+    for d in dong:
+        s = d.strip()
+        thuong = s.lstrip("#*-• ").casefold()
+        if re.match(r"t[ệe]p,? (v[ăa]n b[ảa]n )?đ[ãa] giao", thuong):
+            trong = True
+            s = s.split(":", 1)[1] if ":" in s else ""
+        elif trong and (thuong.startswith(_DAU_MUC_GHI_CHEP) or s.startswith("#") or s.startswith("<!--")):
+            trong = False
+        if not trong or not s:
+            continue
+        for mieng in s.split(";"):
+            mieng = mieng.strip().lstrip("-*•").strip().strip("`")
+            m = mau.match(mieng)
+            if m:
+                ten = m.group(1).strip()
+                if "/" not in ten and "\\" not in ten and ten not in ra:
+                    ra.append(ten)
+    return ra
+
+
+def muc_chat_tu_nhat_ky(chu: str) -> list:
+    """Thuần túy: [(mã, 'YYYY-MM-DD HH:MM', đầu đề, [tên tệp])] của các mục chat claude.ai trong một tệp nhat-ky."""
+    ra = []
+    for m in re.finditer(r"<!-- phien:(\w+) -->\n(.*?)<!-- /phien:\1 -->", str(chu or ""), re.S):
+        than = m.group(2)
+        dau = re.match(r"## (\d{4}-\d\d-\d\d \d\d:\d\d) · Chat claude\.ai[^\n]*", than)
+        if not dau:
+            continue
+        de = re.search(r"\*\*Đầu đề:\*\* *(.*)", than)
+        ten = ten_tep_tu_ghi_chep(than)
+        if ten:
+            ra.append((m.group(1), dau.group(1), (de.group(1).strip() if de else ""), ten))
+    return ra
+
+
+def chon_tep_chat(muc: list, so: dict) -> dict:
+    """Thuần túy. muc: kết quả muc_chat_tu_nhat_ky (mọi tháng). Trả {chuan_ten: (mã, ngày, đầu đề, tên)} cần tìm:
+    một tên ở nhiều ghi chép chỉ đẩy theo ghi chép mới nhất (bản cuối); bỏ tên đã đẩy / đã thôi tìm trong sổ."""
+    moi = {}
+    for ma, ngay, de, ds in sorted(muc, key=lambda x: x[1]):
+        for t in ds:
+            moi[chuan_ten(t)] = (ma, ngay, de, t)
+    return {k: v for k, v in moi.items()
+            if (so.get(f"{v[0]}|{k}") or {}).get("trang_thai") not in ("da_day", "khong_thay", "qua_lon")}
+
+
+def slug_khong_dau(s: str, toi_da=50) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFD", str(s or "")).replace("đ", "d").replace("Đ", "D")
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-")
+    return (s[:toi_da].rstrip("-") or "phien-chat")
+
+
+def _goc_o_dia() -> list:
+    """Mọi ổ đĩa của máy (Bạn chốt 06/12/2026: bot được đọc thư mục tất cả các ổ): ổ cứng, ổ rời, ổ mạng, ổ Google Drive."""
+    if os.name != "nt":
+        return [Path.home()]
+    import ctypes
+    import string
+    ra = []
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    for i, chu in enumerate(string.ascii_uppercase):
+        if mask & (1 << i):
+            goc = f"{chu}:\\"
+            if ctypes.windll.kernel32.GetDriveTypeW(goc) in (2, 3, 4, 6):   # rời, cứng, mạng, RAM
+                ra.append(Path(goc))
+    return ra
+
+
+def quet_o_dia(can: set, giay=TEP_CHAT_QUET_GIAY, tim_thu_muc=None):
+    """Tìm trên mọi ổ đĩa các tệp có chuan_ten thuộc `can` (chỉ so TÊN, không mở tệp nào khác).
+    Trả ({chuan_ten: [(đường dẫn, mtime, cỡ)]}, đường dẫn thư mục tên `tim_thu_muc` thấy đầu tiên hoặc None).
+    Chạy trong luồng riêng: ổ mạng treo không giữ TAY quá `giay` + 60 giây (lấy kết quả đến lúc đó)."""
+    import threading
+    kq = {"thay": {}, "thu_muc": None}
+    th = threading.Thread(target=_quet_o_dia_tho, args=(can, giay, tim_thu_muc, kq), daemon=True)
+    th.start()
+    th.join(giay + 60)
+    return kq["thay"], kq["thu_muc"]
+
+
+def _quet_o_dia_tho(can, giay, tim_thu_muc, kq, goc_ds=None):
+    het = time.time() + giay
+    thay, thu_muc = kq["thay"], None
+    nha = Path.home()
+    uu_tien = [nha / "Downloads", nha / "Desktop", nha / "Documents"] + sorted(nha.glob("OneDrive*")) + [nha]
+    da_di = set()
+    for goc in (goc_ds if goc_ds is not None else uu_tien + _goc_o_dia()):
+        ngan = [str(goc)]
+        while ngan and time.time() < het:
+            d = ngan.pop()
+            k = os.path.normcase(d)
+            if k in da_di:
+                continue
+            da_di.add(k)
+            try:
+                it = os.scandir(d)
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            ten = e.name.casefold()
+                            if tim_thu_muc and thu_muc is None and e.name == tim_thu_muc:
+                                thu_muc = e.path
+                            if ten not in QUET_BO_QUA and not ten.startswith(("$", "~")):
+                                ngan.append(e.path)
+                        elif e.is_file(follow_symlinks=False) and can:
+                            c = chuan_ten(e.name)
+                            if c in can:
+                                st = e.stat()
+                                thay.setdefault(c, []).append((e.path, st.st_mtime, st.st_size))
+                    except OSError:
+                        pass
+            if thu_muc and not kq["thu_muc"]:
+                kq["thu_muc"] = thu_muc
+
+
+def tim_hop_thu_drive(cfg: dict, tt: dict):
+    """Thư mục Drive Claude-bo-nho-chung đồng bộ về máy (Google Drive cho máy tính), hoặc None."""
+    if cfg.get("hop_thu_drive"):
+        p = Path(cfg["hop_thu_drive"])
+        return p if p.is_dir() else None
+    nha = Path.home()
+    ung = [nha / "My Drive" / HOP_THU_TEN, nha / "Google Drive" / HOP_THU_TEN,
+           nha / "Google Drive" / "My Drive" / HOP_THU_TEN, nha / "Drive của tôi" / HOP_THU_TEN]
+    if tt.get("hop_thu_drive"):
+        ung.insert(0, Path(tt["hop_thu_drive"]))
+    if os.name == "nt":
+        for o in _goc_o_dia():
+            ung += [o / "My Drive" / HOP_THU_TEN, o / "Drive của tôi" / HOP_THU_TEN, o / HOP_THU_TEN]
+    for p in ung:
+        try:
+            if p.is_dir():
+                return p
+        except OSError:
+            pass
+    return None
+
+
+def _nap_phien_so(skill: Path):
+    sp = importlib.util.spec_from_file_location("phien_so_chung", skill / "scripts" / "phien.py")
+    ph = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(ph)
+    return ph
+
+
+def so_chung_tren_may(gh, may: str, cfg: dict, ep=False) -> str:
+    """Mỗi 30 phút: (1) phiên Claude Code trên máy -> sổ bộ nhớ chung (0.5.8); (2) ghi chép cuối phiên chat claude.ai
+    nằm trong thư mục Drive Claude-bo-nho-chung -> sổ (0.5.9); (3) tệp đã giao trong phiên chat (tên ở ghi chép)
+    tìm trên các ổ đĩa -> du-thao/ của kho riêng tư (0.5.9). Một commit cho sổ, một commit cho tệp."""
     import shutil
     import tempfile
-    if cfg.get("lich_su_ide") is False:
-        return "tắt (config lich_su_ide=false)"
     tt = doc_trang_thai()
     if not ep and time.time() - float(tt.get("ide_luc") or 0) < IDE_CACH_PHUT * 60:
         return ""
     ghi_trang_thai(ide_luc=time.time())
+    ket = []
+    # (1) phiên Claude Code trên máy
+    can, da = [], {}
     goc = _thu_muc_phien_ide(cfg)
-    if not goc.is_dir():                              # máy chưa dùng Claude Code: báo một lần, không lặp nhật ký
-        if tt.get("ide_bao_thieu") != str(goc):
+    if cfg.get("lich_su_ide") is not False:
+        if goc.is_dir():
+            try:
+                da = json.loads(IDE_SO.read_text(encoding="utf-8"))
+            except Exception:
+                da = {}
+            ds = []
+            for f in goc.glob("*/*.jsonl"):
+                try:
+                    ds.append((str(f), f.stat().st_mtime))
+                except OSError:
+                    pass
+            can = phien_ide_can_ghi(ds, da, time.time())
+        elif tt.get("ide_bao_thieu") != str(goc):
             ghi_trang_thai(ide_bao_thieu=str(goc))
-            return f"không có thư mục {goc} (máy chưa dùng Claude Code, hoặc TAY chạy dưới tài khoản Windows khác)"
-        return ""
-    try:
-        da = json.loads(IDE_SO.read_text(encoding="utf-8"))
-    except Exception:
-        da = {}
-    ds = []
-    for f in goc.glob("*/*.jsonl"):
-        try:
-            ds.append((str(f), f.stat().st_mtime))
-        except OSError:
-            pass
-    can = phien_ide_can_ghi(ds, da, time.time())
-    if not can:
-        return ""
-    tam = Path(tempfile.mkdtemp(prefix="tay-ide-"))
+            ket.append(f"không có thư mục {goc} (máy chưa dùng Claude Code, hoặc TAY chạy dưới tài khoản Windows khác)")
+    # (2) hộp thư Drive
+    hop = None
+    if cfg.get("hop_thu_drive") is not False:
+        if ep or time.time() - float(tt.get("hop_thu_do_luc") or 0) > HOP_THU_DO_LAI_GIO * 3600 or tt.get("hop_thu_drive"):
+            hop = tim_hop_thu_drive(cfg, tt)
+            ghi_trang_thai(hop_thu_drive=str(hop) if hop else None, hop_thu_do_luc=time.time())
+    moi_hop = []
+    if hop:
+        raw, _ = gh.doc(KHO_VIEC, IDE_SKILL + "/nhat-ky/da-nap-drive.txt")
+        da_nap = set((raw or b"").decode("utf-8", "replace").split("\n"))
+        for t in sorted(hop.iterdir()):
+            if (t.is_file() and t.suffix.lower() in (".md", ".txt") and t.name not in da_nap
+                    and not t.name.startswith(("SO-CHUNG-", "~", "."))):
+                moi_hop.append(t)
+    tam = Path(tempfile.mkdtemp(prefix="tay-so-chung-"))
     try:
         skill = tam / IDE_SKILL
-        _tai_cay(gh, IDE_SKILL, skill)
-        for d in (IDE_PLUGIN_JSON, IDE_MARKETPLACE):
-            raw, _ = gh.doc(KHO_VIEC, d)
-            if raw is not None:
-                (tam / d).parent.mkdir(parents=True, exist_ok=True)
-                (tam / d).write_bytes(raw)
-        if not (skill / "scripts" / "phien.py").exists():
-            return "không tải được phien.py của sổ chung"
-        truoc = {f: f.read_bytes() for f in tam.rglob("*") if f.is_file()}
-        sp = importlib.util.spec_from_file_location("phien_so_chung", skill / "scripts" / "phien.py")
-        ph = importlib.util.module_from_spec(sp)
-        sp.loader.exec_module(ph)
-        noi = f"Claude Code trên máy ({may})"
-        so = 0
-        for p in can:
-            try:
-                ngay, muc = ph.muc_tu_phien(Path(p).stem, ph.doc_phien(p), noi)
-                if muc and ph.ghi_muc(Path(p).stem[:8], ngay, muc):
-                    so += 1
-                da[p] = os.path.getmtime(p)
-            except Exception as e:
-                log(f"  [sổ chung] không đọc được phiên {Path(p).name}: {e!r}"[:200])
-        if not so:
+        if can or moi_hop:
+            _tai_cay(gh, IDE_SKILL, skill)
+            for d in (IDE_PLUGIN_JSON, IDE_MARKETPLACE):
+                raw, _ = gh.doc(KHO_VIEC, d)
+                if raw is not None:
+                    (tam / d).parent.mkdir(parents=True, exist_ok=True)
+                    (tam / d).write_bytes(raw)
+            if not (skill / "scripts" / "phien.py").exists():
+                return "không tải được phien.py của sổ chung"
+            truoc = {f: f.read_bytes() for f in tam.rglob("*") if f.is_file()}
+            ph = _nap_phien_so(skill)
+            so = 0
+            noi = f"Claude Code trên máy ({may})"
+            for p in can:
+                try:
+                    ngay, muc = ph.muc_tu_phien(Path(p).stem, ph.doc_phien(p), noi)
+                    if muc and ph.ghi_muc(Path(p).stem[:8], ngay, muc):
+                        so += 1
+                    da[p] = os.path.getmtime(p)
+                except Exception as e:
+                    log(f"  [sổ chung] không đọc được phiên {Path(p).name}: {e!r}"[:200])
+            so_hop = 0
+            if moi_hop:
+                hop_tam = tam / "_hop"
+                hop_tam.mkdir()
+                for t in moi_hop:
+                    shutil.copy2(t, hop_tam / t.name)        # giữ giờ sửa tệp = giờ của phiên chat
+                ph.cau_hinh = lambda: {"hop_thu": str(hop_tam)}
+                so_hop = ph.nap_hop_thu().get("nap", 0)
+                cu = ph.DA_NAP.read_text(encoding="utf-8").split("\n") if ph.DA_NAP.exists() else []
+                ph.NK.mkdir(exist_ok=True)
+                ph.DA_NAP.write_text("\n".join([x for x in cu if x] + [t.name for t in moi_hop if t.name not in cu]) + "\n",
+                                     encoding="utf-8", newline="\n")
+            if so or so_hop:
+                ph.dung_moi_nhat()
+                moi = ph.tang_phien_ban()
+                tep = {f.relative_to(tam).as_posix(): f.read_bytes() for f in tam.rglob("*")
+                       if f.is_file() and "__pycache__" not in f.parts and "_hop" not in f.relative_to(tam).parts
+                       and truoc.get(f) != f.read_bytes()}
+                phan = ([f"{so} phiên Claude trên máy"] if so else []) + ([f"{so_hop} ghi chép chat claude.ai"] if so_hop else [])
+                gh.b.gh_mot_commit(KHO_VIEC, tep, f"bo-nho-chung: TAY {may} ghi " + ", ".join(phan)
+                                   + f" (dong-nghiep-sct-vn {moi})", gh.token)
+                ket.append("ghi " + ", ".join(phan) + " vào sổ chung")
+                if hop:                                       # chat đọc sổ mới nhất ngay trong thư mục Drive
+                    for t in (ph.MOI, ph.QT):
+                        try:
+                            shutil.copyfile(t, hop / ("SO-CHUNG-" + t.name))
+                        except Exception:
+                            pass
             IDE_SO.write_text(json.dumps(da, ensure_ascii=False), encoding="utf-8")
-            return ""
-        ph.dung_moi_nhat()
-        moi = ph.tang_phien_ban()
-        try:
-            ph.chep_ra_drive()
-        except Exception:
-            pass
-        tep = {f.relative_to(tam).as_posix(): f.read_bytes() for f in tam.rglob("*")
-               if f.is_file() and "__pycache__" not in f.parts and truoc.get(f) != f.read_bytes()}
-        gh.b.gh_mot_commit(KHO_VIEC, tep, f"bo-nho-chung: TAY {may} ghi {so} phiên Claude trên máy "
-                                          f"(dong-nghiep-sct-vn {moi})", gh.token)
-        IDE_SO.write_text(json.dumps(da, ensure_ascii=False), encoding="utf-8")
-        return f"ghi {so} phiên vào sổ chung ({len(tep)} tệp)"
+        # (3) tệp đã giao trong phiên chat
+        if cfg.get("tep_chat") is not False:
+            kq = day_tep_chat(gh, may, ep)
+            if kq:
+                ket.append(kq)
     finally:
         shutil.rmtree(tam, ignore_errors=True)
+    return "; ".join(ket)
+
+
+def day_tep_chat(gh, may: str, ep=False) -> str:
+    """Đọc ghi chép chat claude.ai trong sổ (nhat-ky tháng này + tháng trước), tìm trên mọi ổ đĩa đúng các tệp có tên ở
+    mục "Tệp, văn bản đã giao", đẩy vào du-thao/<ngày>-chat-<đầu đề>/ của kho riêng tư. Không đụng tệp nào khác."""
+    bay_gio = datetime.now()
+    muc = []
+    for th in {bay_gio.strftime("%Y-%m"), (bay_gio.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")}:
+        raw, _ = gh.doc(KHO_VIEC, f"{IDE_SKILL}/nhat-ky/{th}.md")
+        if raw:
+            muc += muc_chat_tu_nhat_ky(raw.decode("utf-8", "replace"))
+    han = (bay_gio - timedelta(days=TEP_CHAT_MUC_NGAY)).strftime("%Y-%m-%d")
+    muc = [m for m in muc if m[1] >= han]
+    try:
+        so = json.loads(TEP_CHAT_SO.read_text(encoding="utf-8"))
+    except Exception:
+        so = {}
+    cho = chon_tep_chat(muc, so)
+    for c, v in cho.items():
+        so.setdefault(f"{v[0]}|{c}", {"trang_thai": "chua_thay", "luc": time.time(), "ten": v[3]})
+    ghi_trang_thai(tep_chat_cho=len(cho))
+    if not cho:
+        TEP_CHAT_SO.write_text(json.dumps(so, ensure_ascii=False, indent=1), encoding="utf-8")
+        return ""
+    tt = doc_trang_thai()
+    if not ep and time.time() - float(tt.get("tep_chat_quet_luc") or 0) < TEP_CHAT_QUET_CACH_GIO * 3600:
+        return ""
+    ghi_trang_thai(tep_chat_quet_luc=time.time())
+    thay, _ = quet_o_dia(set(cho))
+    tep, da_day, ghi_readme = {}, [], {}
+    for c, (ma, ngay, de, ten) in cho.items():
+        k = f"{ma}|{c}"
+        ds = sorted(thay.get(c, []), key=lambda x: -x[1])
+        if not ds:
+            if time.time() - float(so[k].get("luc") or 0) > TEP_CHAT_TIM_NGAY * 86400:
+                so[k]["trang_thai"] = "khong_thay"
+            continue
+        p, mt, co = ds[0]
+        if co > TEP_CHAT_TOI_DA:
+            so[k].update(trang_thai="qua_lon", co=co)
+            continue
+        thu = f"du-thao/{ngay[:10].replace('-', '.')}-chat-{slug_khong_dau(de)}"
+        try:
+            tep[f"{thu}/{ten}"] = Path(p).read_bytes()
+        except OSError as e:
+            log(f"  [tệp chat] không đọc được {ten}: {e!r}"[:200])
+            continue
+        so[k].update(trang_thai="da_day", duong=f"{thu}/{ten}", luc_day=time.time())
+        da_day.append(k)
+        ghi_readme.setdefault(thu, (ma, ngay, de, []))[3].append((ten, Path(p).parent.name,
+                                                                  datetime.fromtimestamp(mt).strftime("%d/%m/%Y %H:%M")))
+    for thu, (ma, ngay, de, ds) in ghi_readme.items():
+        raw, _ = gh.doc(KHO_VIEC, f"{thu}/README.md")
+        dau = (raw.decode("utf-8", "replace").rstrip() + "\n") if raw else (
+            f"# {de or 'Phiên chat claude.ai'}\n\nTệp đã giao trong phiên chat claude.ai lúc {ngay} (mục `{ma}` của sổ bộ nhớ chung,"
+            f" dong-nghiep-sct-vn). TAY tự tìm trên máy theo tên ghi ở mục \"Tệp, văn bản đã giao\" và đẩy lên (Bạn chốt 06/12/2026).\n")
+        dau += "".join(f"\n- `{t}` — TAY {may} đẩy {bay_gio:%d/%m/%Y %H:%M}, lấy từ thư mục \"{tm}\" (sửa lần cuối {lm})"
+                       for t, tm, lm in ds)
+        tep[f"{thu}/README.md"] = (dau + "\n").encode("utf-8")
+    if tep:
+        try:
+            gh.b.gh_mot_commit(KHO_VIEC, tep, f"TAY {may}: đẩy {len(da_day)} tệp phiên chat claude.ai vào du-thao/", gh.token)
+        except Exception as e:
+            for k in da_day:
+                so[k]["trang_thai"] = "chua_thay"
+            TEP_CHAT_SO.write_text(json.dumps(so, ensure_ascii=False, indent=1), encoding="utf-8")
+            return f"không đẩy được tệp phiên chat: {e!r}"[:200]
+    TEP_CHAT_SO.write_text(json.dumps(so, ensure_ascii=False, indent=1), encoding="utf-8")
+    con = sum(1 for k in so if so[k].get("trang_thai") == "chua_thay")
+    ghi_trang_thai(tep_chat_cho=con)
+    return f"tệp phiên chat: đẩy {len(da_day)}, còn chờ {con}" if (da_day or ep) else ""
 
 
 def la_yeu_cau_tu_dong(ten: str, yc: dict) -> bool:
@@ -1020,6 +1305,8 @@ def nhip_tim(botd, gh: GitHub, may: str, ep=False):
                 "giu_phien_luc": tt.get("giu_phien_luc"), "quet_luc": tt.get("quet_luc"),
                 "viec_luc": tt.get("viec_luc"), "cong": getattr(botd, "TEN_HE_THONG", ""),
                 "man_hinh": man_hinh_bat(botd.doc_config())}
+    if tt.get("hop_thu_drive") is not None or tt.get("tep_chat_cho") is not None:   # 0.5.9: sổ chung trên máy
+        noi_dung["so_chung"] = {"hop_thu_drive": tt.get("hop_thu_drive"), "tep_chat_cho": tt.get("tep_chat_cho")}
     if getattr(botd, "KHO_GOC_TT", None):                       # 0.5.3: kho tệp gốc của quý có dùng được không
         noi_dung["kho_goc"] = dict(botd.KHO_GOC_TT)
     if noi_dung["man_hinh"]:                                    # 0.5.1: Claude trên web chọn máy theo các ô này
@@ -1074,7 +1361,7 @@ def mot_vong(botd, gh: GitHub, may: str, chay_thu=False) -> bool:
         tra_lich(gh, may)                                     # việc trong hàng đợi cũng đổi mốc (quét, việc, bật lịch phối hợp)
     if not chay_thu:
         try:
-            kq = ghi_lich_su_ide(gh, may, botd.doc_config())
+            kq = so_chung_tren_may(gh, may, botd.doc_config())
             if kq:
                 log("Sổ bộ nhớ chung:", kq)
         except Exception as e:
@@ -1176,6 +1463,41 @@ def chay_thu(botd):
     assert phien_ide_can_ghi(ds, {}, t0) == ["b", "e", "c"]           # "a" đang gõ dở, "d" quá 30 ngày
     assert phien_ide_can_ghi(ds, {"b": t0 - 600, "c": t0 - 1}, t0) == ["e", "c"]
     assert phien_ide_can_ghi(ds, {}, t0, toi_da=1) == ["b"]
+    # 0.5.9: tên tệp ở mục "Tệp, văn bản đã giao" của ghi chép chat claude.ai (hai kiểu viết thật trong hộp thư Drive)
+    gc1 = ("# X\nTệp, văn bản đã giao: 2026.11.23. Chương trình buổi làm việc.docx; 2026.11.23. Kết luận của Chủ tịch.docx.\n\n"
+           "Việc còn dở:\n- Bản cuối.docx chưa gửi")
+    assert ten_tep_tu_ghi_chep(gc1) == ["2026.11.23. Chương trình buổi làm việc.docx", "2026.11.23. Kết luận của Chủ tịch.docx"]
+    gc2 = ("Tệp, văn bản đã giao (thay các tệp trước):\n- 2026.12.01. Công văn trả lời hồ sơ axit nitric.docx (2 trang)\n"
+           "- Ho so nop lai - GCN kinh doanh HNO3.zip\n- Nội dung (gửi Loan).docx\n\nBạn đã chốt: không")
+    assert ten_tep_tu_ghi_chep(gc2) == ["2026.12.01. Công văn trả lời hồ sơ axit nitric.docx",
+                                        "Ho so nop lai - GCN kinh doanh HNO3.zip", "Nội dung (gửi Loan).docx"], ten_tep_tu_ghi_chep(gc2)
+    assert ten_tep_tu_ghi_chep("Tệp, văn bản đã giao:\n- Không có tệp; chỉ trả lời trong chat.") == []
+    assert chuan_ten("2026.12.01. Công Văn  A (1).docx") == chuan_ten("2026.12.01. Công văn A.docx")
+    nk = ("<!-- phien:c1111111 -->\n## 2026-12-01 09:00 · Chat claude.ai (Chrome) · c1111111\n**Đầu đề:** Trả lời HNO3\n\n" + gc2
+          + "\n<!-- /phien:c1111111 -->\n<!-- phien:c2222222 -->\n## 2026-12-01 09:50 · Chat claude.ai (Chrome) · c2222222\n"
+          "**Đầu đề:** Rà lại\n\nTệp, văn bản đã giao:\n- 2026.12.01. Công văn trả lời hồ sơ axit nitric.docx\n<!-- /phien:c2222222 -->\n"
+          "<!-- phien:gaaaaaaa -->\n## 2026-12-01 10:00 · Claude Code trên web · gaaaaaaa\nTệp, văn bản đã giao: x.docx\n<!-- /phien:gaaaaaaa -->\n")
+    mc = muc_chat_tu_nhat_ky(nk)
+    assert [m[0] for m in mc] == ["c1111111", "c2222222"] and mc[0][2] == "Trả lời HNO3"
+    ch = chon_tep_chat(mc, {})
+    assert ch[chuan_ten("2026.12.01. Công văn trả lời hồ sơ axit nitric.docx")][0] == "c2222222"   # bản của ghi chép mới nhất
+    assert len(ch) == 3
+    ch2 = chon_tep_chat(mc, {"c2222222|" + chuan_ten("2026.12.01. Công văn trả lời hồ sơ axit nitric.docx"): {"trang_thai": "da_day"}})
+    assert len(ch2) == 2
+    assert slug_khong_dau("Hồ sơ nộp lại axit nitric, Đông Phố Mới") == "Ho-so-nop-lai-axit-nitric-Dong-Pho-Moi"
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _d:
+        for _c in ("x/y", "AppData/z", "node_modules"):
+            (Path(_d) / _c).mkdir(parents=True)
+        (Path(_d) / "x/y/Bản Cuối (1).docx").write_bytes(b"1")
+        (Path(_d) / "AppData/z/Bản cuối.docx").write_bytes(b"2")        # thư mục hệ thống: không tìm
+        (Path(_d) / "x/khác.docx").write_bytes(b"3")
+        (Path(_d) / "x" / HOP_THU_TEN).mkdir()
+        _kq = {"thay": {}, "thu_muc": None}
+        _quet_o_dia_tho({chuan_ten("Bản cuối.docx")}, 30, HOP_THU_TEN, _kq, goc_ds=[Path(_d)])
+        _t = _kq["thay"].get(chuan_ten("Bản cuối.docx")) or []
+        assert len(_t) == 1 and _t[0][0].endswith("Bản Cuối (1).docx") and len(_kq["thay"]) == 1, _kq
+        assert _kq["thu_muc"] and _kq["thu_muc"].endswith(HOP_THU_TEN)
     # 0.5.7: văn bản đi mã vOffice (toàn chữ số) cũng mở thẳng trang xem-di-360-xem
     lm = botd.la_ma_van_ban_di
     assert lm("2969074") and lm("619E51D0F39F77B1E06348FE280ABD14") and lm("5f09e5c89c565bf0e06338fe280ada3d")

@@ -326,6 +326,18 @@ thư Google Drive (tệp bị chuyển trước khi commit chắc chắn). Hàm 
 `"lich_su_ide": false`; thư mục khác: `"lich_su_ide_thu_muc"` trong config.json. Lượt bê văn bản cũ chạy đêm giữ vòng lặp nên phiên đêm
 được ghi khi lượt xong.
 
+**TAY 0.5.9 (06/12/2026, Bạn: "từ nay tự động lưu file trong các phiên chat tới" và "cho bot thêm quyền đọc thư mục tất cả các ổ trên
+tất cả các máy của tôi").** `ghi_lich_su_ide` đổi thành `so_chung_tren_may` (mỗi 30 phút): (1) phiên Claude Code trên máy như 0.5.8;
+(2) ghi chép cuối phiên chat claude.ai trong thư mục Drive `Claude-bo-nho-chung` (TAY dò chỗ Google Drive cho máy tính đồng bộ về:
+`~/My Drive`, `<ổ>:\My Drive`, `Drive của tôi`…; config `"hop_thu_drive"`) → nạp bằng `phien.nap_hop_thu` của sổ trên bản sao tạm, tệp
+trên Drive để nguyên, tên đã nạp ghi `nhat-ky/da-nap-drive.txt`; (3) `day_tep_chat`: đọc mục "Tệp, văn bản đã giao" của các ghi chép chat
+45 ngày gần đây (`ten_tep_tu_ghi_chep`, `muc_chat_tu_nhat_ky`, `chon_tep_chat` — hàm thuần có phép thử), `quet_o_dia` tìm ĐÚNG các tên đó trên
+mọi ổ (cứng, rời, mạng; Tải xuống, Màn hình, Tài liệu, OneDrive trước; bỏ thư mục hệ thống `QUET_BO_QUA`; chỉ so tên, không mở tệp khác;
+luồng riêng tối đa 15 phút, 3 giờ một lượt khi còn tệp chưa thấy), đẩy vào `du-thao/<YYYY.MM.DD>-chat-<đầu đề>/` kho vlncn-laocai kèm
+README.md (commit "TAY <máy>: đẩy N tệp phiên chat…"). Một tên ở nhiều ghi chép chỉ đẩy theo ghi chép mới nhất; không thấy sau 7 ngày thì
+thôi; tệp > 25 MB không đẩy. Sổ `bot-profile\tep-chat.json`; nhịp tim có `so_chung` (`hop_thu_drive`, `tep_chat_cho`). Tắt: `"tep_chat": false`,
+`"hop_thu_drive": false`.
+
 **Vercel dựng lại cả trang web mỗi lần sửa bot (phát hiện 19/11/2026, Vercel báo dùng 75% dung lượng 10 GB).** `.vercelignore` có dòng `.git`
 nên bước `ignoreCommand` không còn kho git → `git rev-parse` lỗi → luôn dựng: mỗi bản TAY tạo 2 lượt dựng (preview + production) của toàn bộ
 trang (~100 MB), 27 lượt trong 7 ngày. Đã bỏ dòng `.git` khỏi `.vercelignore`; `ignoreCommand` (≤ 256 ký tự) nay: có git thì so tệp đổi
