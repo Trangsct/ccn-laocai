@@ -78,7 +78,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.7 (06/12/2026)"
+PHIEN_BAN = "0.5.8 (06/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -823,6 +823,118 @@ def day_nhat_ky(gh, ly_do: str, so_dong=400, so_ngay=2) -> str:
         return f"lỗi {e!r}"
 
 
+# ---------------------------------------------------------------- lịch sử phiên Claude trên máy -> sổ bộ nhớ chung (0.5.8)
+# Bạn đồng ý 06/12/2026 "làm công cụ ghi lịch sử antigravity". Hook trên máy (phien.py cuoi-luot) không ghi được mục nào
+# từ 22/11/2026 -> TAY (chạy sẵn trên cả hai máy, tự cập nhật) đọc %USERPROFILE%\.claude\projects\*\*.jsonl, dựng mục
+# bằng CHÍNH phien.py của sổ (tải từ kho vlncn-laocai, một nguồn) rồi đẩy một commit lên main. Tắt: "lich_su_ide": false.
+IDE_SKILL = "plugins/dong-nghiep-sct-vn/skills/bo-nho-chung-sct-vn"
+IDE_PLUGIN_JSON = "plugins/dong-nghiep-sct-vn/.claude-plugin/plugin.json"
+IDE_MARKETPLACE = ".claude-plugin/marketplace.json"
+IDE_CACH_PHUT = 30            # mỗi 30 phút xem một lần
+IDE_YEN_GIAY = 300            # phiên im 5 phút mới ghi (đang gõ dở thì lượt sau)
+IDE_TU_NGAY = 30              # lần đầu trên một máy: nạp phiên 30 ngày gần đây
+IDE_TOI_DA = 40               # tối đa 40 phiên một lượt
+IDE_SO = BOT_HOME / "lich-su-ide.json"
+
+
+def phien_ide_can_ghi(ds, da: dict, bay_gio: float, yen=IDE_YEN_GIAY, tu_ngay=IDE_TU_NGAY, toi_da=IDE_TOI_DA) -> list:
+    """Thuần túy. ds: [(đường dẫn, mtime)]; da: {đường dẫn: mtime đã ghi}. Trả các tệp cần ghi: đổi so với lần ghi trước,
+    đã im ít nhất `yen` giây, trong `tu_ngay` ngày gần đây; mới trước, tối đa `toi_da`."""
+    chon = [(p, m) for p, m in ds
+            if da.get(p) != m and bay_gio - m >= yen and bay_gio - m <= tu_ngay * 86400]
+    chon.sort(key=lambda x: -x[1])
+    return [p for p, _ in chon[:toi_da]]
+
+
+def _thu_muc_phien_ide(cfg: dict) -> Path:
+    return Path(cfg.get("lich_su_ide_thu_muc") or (Path.home() / ".claude" / "projects"))
+
+
+def _tai_cay(gh, duong: str, dich: Path, sau=0):
+    """Tải một thư mục của kho vlncn-laocai về máy (đệ quy, chỉ tệp chữ nhỏ)."""
+    for x in gh.liet_ke(KHO_VIEC, duong):
+        if x.get("type") == "dir" and sau < 3:
+            _tai_cay(gh, x["path"], dich / x["name"], sau + 1)
+        elif x.get("type") == "file" and x.get("size", 0) < 5 * 1024 * 1024:
+            raw, _ = gh.doc(KHO_VIEC, x["path"])
+            if raw is not None:
+                (dich / x["name"]).parent.mkdir(parents=True, exist_ok=True)
+                (dich / x["name"]).write_bytes(raw)
+
+
+def ghi_lich_su_ide(gh, may: str, cfg: dict, ep=False) -> str:
+    """Đọc phiên Claude Code trên máy (Antigravity, VS Code, dòng lệnh) mới đổi, ghi vào sổ bộ nhớ chung trên kho riêng tư."""
+    import shutil
+    import tempfile
+    if cfg.get("lich_su_ide") is False:
+        return "tắt (config lich_su_ide=false)"
+    tt = doc_trang_thai()
+    if not ep and time.time() - float(tt.get("ide_luc") or 0) < IDE_CACH_PHUT * 60:
+        return ""
+    ghi_trang_thai(ide_luc=time.time())
+    goc = _thu_muc_phien_ide(cfg)
+    if not goc.is_dir():                              # máy chưa dùng Claude Code: báo một lần, không lặp nhật ký
+        if tt.get("ide_bao_thieu") != str(goc):
+            ghi_trang_thai(ide_bao_thieu=str(goc))
+            return f"không có thư mục {goc} (máy chưa dùng Claude Code, hoặc TAY chạy dưới tài khoản Windows khác)"
+        return ""
+    try:
+        da = json.loads(IDE_SO.read_text(encoding="utf-8"))
+    except Exception:
+        da = {}
+    ds = []
+    for f in goc.glob("*/*.jsonl"):
+        try:
+            ds.append((str(f), f.stat().st_mtime))
+        except OSError:
+            pass
+    can = phien_ide_can_ghi(ds, da, time.time())
+    if not can:
+        return ""
+    tam = Path(tempfile.mkdtemp(prefix="tay-ide-"))
+    try:
+        skill = tam / IDE_SKILL
+        _tai_cay(gh, IDE_SKILL, skill)
+        for d in (IDE_PLUGIN_JSON, IDE_MARKETPLACE):
+            raw, _ = gh.doc(KHO_VIEC, d)
+            if raw is not None:
+                (tam / d).parent.mkdir(parents=True, exist_ok=True)
+                (tam / d).write_bytes(raw)
+        if not (skill / "scripts" / "phien.py").exists():
+            return "không tải được phien.py của sổ chung"
+        truoc = {f: f.read_bytes() for f in tam.rglob("*") if f.is_file()}
+        sp = importlib.util.spec_from_file_location("phien_so_chung", skill / "scripts" / "phien.py")
+        ph = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(ph)
+        noi = f"Claude Code trên máy ({may})"
+        so = 0
+        for p in can:
+            try:
+                ngay, muc = ph.muc_tu_phien(Path(p).stem, ph.doc_phien(p), noi)
+                if muc and ph.ghi_muc(Path(p).stem[:8], ngay, muc):
+                    so += 1
+                da[p] = os.path.getmtime(p)
+            except Exception as e:
+                log(f"  [sổ chung] không đọc được phiên {Path(p).name}: {e!r}"[:200])
+        if not so:
+            IDE_SO.write_text(json.dumps(da, ensure_ascii=False), encoding="utf-8")
+            return ""
+        ph.dung_moi_nhat()
+        moi = ph.tang_phien_ban()
+        try:
+            ph.chep_ra_drive()
+        except Exception:
+            pass
+        tep = {f.relative_to(tam).as_posix(): f.read_bytes() for f in tam.rglob("*")
+               if f.is_file() and "__pycache__" not in f.parts and truoc.get(f) != f.read_bytes()}
+        gh.b.gh_mot_commit(KHO_VIEC, tep, f"bo-nho-chung: TAY {may} ghi {so} phiên Claude trên máy "
+                                          f"(dong-nghiep-sct-vn {moi})", gh.token)
+        IDE_SO.write_text(json.dumps(da, ensure_ascii=False), encoding="utf-8")
+        return f"ghi {so} phiên vào sổ chung ({len(tep)} tệp)"
+    finally:
+        shutil.rmtree(tam, ignore_errors=True)
+
+
 def la_yeu_cau_tu_dong(ten: str, yc: dict) -> bool:
     """Thuần túy: yêu cầu "lay" do máy tự sinh (bù văn bản đi, bù giấy phép) - lượt bê văn bản cũ không nhường."""
     return yc.get("loai") == "lay" and ten.endswith(YEU_CAU_TU_DONG)
@@ -961,6 +1073,12 @@ def mot_vong(botd, gh: GitHub, may: str, chay_thu=False) -> bool:
     if da_lam:
         tra_lich(gh, may)                                     # việc trong hàng đợi cũng đổi mốc (quét, việc, bật lịch phối hợp)
     if not chay_thu:
+        try:
+            kq = ghi_lich_su_ide(gh, may, botd.doc_config())
+            if kq:
+                log("Sổ bộ nhớ chung:", kq)
+        except Exception as e:
+            log("Sổ bộ nhớ chung lỗi:", repr(e)[:200])
         nhip_tim(botd, gh, may, ep=da_lam > 0)
     don_log()
     return False
@@ -1052,6 +1170,12 @@ def chay_thu(botd):
     assert tl({"so_ky_hieu": "12/2026/QĐ-UBND"}) == 1 and tl({"so_ky_hieu": "x", "loai": "Quyết định QPPL"}) == 1
     assert tl({"so_ky_hieu": "10349/UBND-TH"}) == 3 and tl({"so_ky_hieu": "7485/SCT-CN", "loai": "Công văn"}) == 3
     assert tl({"so_ky_hieu": "16/NQ-HĐND"}) == 2 and tl({"so_ky_hieu": "9/BB-SCT", "loai": "Biên bản"}) == 2
+    # 0.5.8: lịch sử phiên Claude trên máy -> sổ bộ nhớ chung
+    t0 = 1_000_000.0
+    ds = [("a", t0 - 60), ("b", t0 - 600), ("c", t0 - 7200), ("d", t0 - 40 * 86400), ("e", t0 - 900)]
+    assert phien_ide_can_ghi(ds, {}, t0) == ["b", "e", "c"]           # "a" đang gõ dở, "d" quá 30 ngày
+    assert phien_ide_can_ghi(ds, {"b": t0 - 600, "c": t0 - 1}, t0) == ["e", "c"]
+    assert phien_ide_can_ghi(ds, {}, t0, toi_da=1) == ["b"]
     # 0.5.7: văn bản đi mã vOffice (toàn chữ số) cũng mở thẳng trang xem-di-360-xem
     lm = botd.la_ma_van_ban_di
     assert lm("2969074") and lm("619E51D0F39F77B1E06348FE280ABD14") and lm("5f09e5c89c565bf0e06338fe280ada3d")
