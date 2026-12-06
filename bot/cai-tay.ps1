@@ -88,7 +88,29 @@ if (-not $ok) { Loi 'Kiem tra mang roi chay lai.'; if (-not $ChayThu) { pause };
 
 # ------------------------------------------------------------------ 4. Token
 Tieu-De '4/5  Token GitHub'
-if (Test-Path -LiteralPath $CauHinh) {
+# 06/12/2026: truoc day co config.json la dung lai token cu, ke ca token da chet (vu 05/12: tao lai token tren GitHub,
+# chay cai-tay.bat van khong hoi token moi). Nay kiem tra token cu; hong thi hoi token moi va CHI thay github_token,
+# giu nguyen cac khoa khac (gmail_*, telegram_*, he_thong).
+function Ghi-Khoa($khoa, $giaTri) {
+    $c = Get-Content -LiteralPath $CauHinh -Raw -Encoding UTF8 | ConvertFrom-Json
+    $c | Add-Member -NotePropertyName $khoa -NotePropertyValue $giaTri -Force
+    [System.IO.File]::WriteAllText($CauHinh, ($c | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+}
+if ((Test-Path -LiteralPath $CauHinh) -and -not $ChayThu) {
+    & python "$BotDir\bot-data360x.py" --kiem-tra-token | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Bao 'Da co config.json, token cu van dung duoc.'
+    } else {
+        Loi 'Token cu trong config.json KHONG dung duoc (sai, het han hoac da tao lai tren GitHub).'
+        Bao 'Dan token github_pat_... moi (Contents Read/Write cho 4 kho ccn-laocai, vlncn-laocai, vlncn-laocai-files, skill-sct)'
+        $tok = "$(Read-Host '   Token moi')".Trim()
+        if ($tok) {
+            Ghi-Khoa 'github_token' $tok
+            & python "$BotDir\bot-data360x.py" --kiem-tra-token
+            Bao 'TAY dang chay se tu nap token moi o vong sau (toi da 10 phut), khong can khoi dong lai.'
+        } else { Loi 'Khong nhap token moi - giu nguyen token cu.' }
+    }
+} elseif (Test-Path -LiteralPath $CauHinh) {
     Bao 'Da co config.json (token cu cua bot), dung lai.'
 } elseif ($ChayThu) {
     Bao 'Chay thu: bo qua nhap token.'
@@ -100,6 +122,25 @@ if (Test-Path -LiteralPath $CauHinh) {
     $cfg = @{ github_token = $tok; telegram_token = ''; telegram_chat_id = '' } | ConvertTo-Json
     [System.IO.File]::WriteAllText($CauHinh, $cfg, (New-Object System.Text.UTF8Encoding $false))
     & python "$BotDir\bot-data360x.py" --kiem-tra-token
+}
+
+# Canh bao qua Gmail (06/12/2026, thay Telegram): phien het han, token hong, bot loi. Mat khau UNG DUNG (16 ky tu) tao tai
+# myaccount.google.com/apppasswords (can bat xac minh 2 buoc), KHONG phai mat khau Gmail. Da co thi khong hoi lai.
+if ((Test-Path -LiteralPath $CauHinh) -and -not $ChayThu) {
+    $c = Get-Content -LiteralPath $CauHinh -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $c.gmail_mat_khau_ung_dung) {
+        Bao 'Canh bao qua Gmail: go dia chi Gmail gui canh bao (Enter de bo qua).'
+        $gm = "$(Read-Host '   Gmail')".Trim()
+        if ($gm) {
+            Bao 'Mat khau ung dung 16 ky tu (tao tai myaccount.google.com/apppasswords):'
+            $mk = "$(Read-Host '   Mat khau ung dung')".Trim()
+            if ($mk) {
+                Ghi-Khoa 'gmail_gui' $gm
+                Ghi-Khoa 'gmail_mat_khau_ung_dung' $mk
+                & python "$BotDir\bot-data360x.py" --thu-gmail
+            }
+        }
+    }
 }
 
 # ------------------------------------------------------------------ 5. Lich

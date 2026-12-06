@@ -16,11 +16,14 @@ Cách chạy (các file .bat trong thư mục bot/ gọi sẵn):
                                         vlncn-laocai/theo-doi/viec-cho-xu-ly/<ngày>/ (thay vOffice)
 
 Hồ sơ Chrome + cấu hình + log: <ổ>:\\du-an\\bot-profile với thư mục du-an đã có sẵn trên ổ D/E/F/G, không thì C:\\du-an\\bot-profile (đổi bằng biến môi trường BOT_HOME)
-  config.json: {"github_token": "...", "telegram_token": "", "telegram_chat_id": ""}
+  config.json: {"github_token": "...", "telegram_token": "", "telegram_chat_id": "",
+                "gmail_gui": "", "gmail_mat_khau_ung_dung": "", "gmail_nhan": ""}
+  Cảnh báo khẩn (phiên hết hạn, token hỏng, bot lỗi) gửi Gmail nếu có gmail_gui + mật khẩu ứng dụng (06/12/2026),
+  không có thì Telegram. Thử: python bot-data360x.py --thu-gmail
   logs\\YYYY-MM-DD.log
 
 Nguyên tắc: không đăng nhập hộ, không giải captcha. Bị đưa về trang đăng nhập thì mở cửa sổ Chrome cho
-cán bộ tự đăng nhập, thông báo Windows + Telegram, thử lại mỗi 15 phút tối đa 6 lần.
+cán bộ tự đăng nhập, thông báo Windows + Gmail (hoặc Telegram), thử lại mỗi 15 phút tối đa 6 lần.
 
 Đang nối: loại 1 (GP sử dụng VLNCN) và loại 9 (GP vận chuyển hàng hóa nguy hiểm) -> repo vlncn-laocai.
 """
@@ -500,7 +503,8 @@ def doc_config():
     except Exception as e:
         log("config.json lỗi:", e)
     # cứu vớt lần cuối: nhặt từng khóa bằng biểu thức
-    cfg = {k: m.group(1) for k in ("github_token", "telegram_token", "telegram_chat_id")
+    cfg = {k: m.group(1) for k in ("github_token", "telegram_token", "telegram_chat_id",
+                                                 "gmail_gui", "gmail_mat_khau_ung_dung", "gmail_nhan")
            for m in [re.search(rf'"{k}"\s*:\s*"([^"]*)"', chu)] if m}
     if cfg.get("github_token"):
         log("config.json hỏng nặng - đã nhặt được token, ghi lại tệp mới.")
@@ -542,6 +546,39 @@ def telegram(noi_dung):
         urllib.request.urlopen(req, timeout=30).read()
     except Exception as e:
         log("Telegram lỗi:", e)
+
+
+def gui_gmail(tieu_de, noi_dung) -> bool:
+    """Gửi thư qua SMTP Gmail bằng mật khẩu ứng dụng (myaccount.google.com/apppasswords, cần bật xác minh 2 bước).
+    config.json: gmail_gui (tài khoản gửi), gmail_mat_khau_ung_dung (16 ký tự), gmail_nhan (bỏ trống = gửi cho chính mình)."""
+    cfg = doc_config()
+    gui = (cfg.get("gmail_gui") or "").strip()
+    mk = (cfg.get("gmail_mat_khau_ung_dung") or "").replace(" ", "")
+    nhan = (cfg.get("gmail_nhan") or "").strip() or gui
+    if not gui or not mk:
+        return False
+    import smtplib
+    import socket
+    from email.message import EmailMessage
+    thu = EmailMessage()
+    thu["Subject"], thu["From"], thu["To"] = tieu_de[:200], gui, nhan
+    thu.set_content(f"{noi_dung}\n\n-- Máy {socket.gethostname()}, {datetime.now():%d/%m/%Y %H:%M}")
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as sv:
+            sv.login(gui, mk)
+            sv.send_message(thu)
+        return True
+    except Exception as e:
+        log("Gmail lỗi:", type(e).__name__, str(e)[:150])   # không in mật khẩu
+        return False
+
+
+def canh_bao(tieu_de, noi_dung) -> bool:
+    """Cảnh báo cần người xử lý: Gmail nếu đã cấu hình, không thì Telegram."""
+    if gui_gmail(tieu_de, noi_dung):
+        return True
+    telegram(f"{tieu_de}: {noi_dung}")
+    return False
 
 
 # ---------------------------------------------------------------- GitHub Contents API
@@ -1081,7 +1118,7 @@ def cho_dang_nhap(ctx, page, p=None):
         page.goto(TRANG_CHU, wait_until="domcontentloaded", timeout=90000)
         page.bring_to_front()
     thong_bao_windows(f"Bot cần bạn đăng nhập lại {TEN_HE_THONG}", "Đăng nhập trong cửa sổ Chrome vừa mở, bot sẽ tự chạy tiếp.")
-    telegram(f"Bot {TEN_HE_THONG}: phiên đăng nhập hết hạn. Hãy đăng nhập lại trong cửa sổ Chrome trên máy cơ quan.")
+    canh_bao(f"Bot {TEN_HE_THONG}: phiên đăng nhập hết hạn", "Hãy đăng nhập lại trong cửa sổ Chrome trên máy cơ quan.")
     for lan in range(SO_LAN_CHO_DANG_NHAP):
         log(f"Chờ đăng nhập, lần {lan + 1}/{SO_LAN_CHO_DANG_NHAP} (tối đa {CHO_DANG_NHAP_PHUT} phút)")
         het = time.time() + CHO_DANG_NHAP_PHUT * 60
@@ -2360,7 +2397,7 @@ def chay_chinh(soi=False, so_ngay=None, online=False, gom=True, gom_toi_da=TOI_D
                 page.bring_to_front()
                 ok, ctx, page = cho_dang_nhap(ctx, page, p)
                 if not ok:
-                    telegram(f"Bot {TEN_HE_THONG}: không đăng nhập được sau 90 phút, bỏ lượt chạy hôm nay.")
+                    canh_bao(f"Bot {TEN_HE_THONG}: không đăng nhập được sau 90 phút", "Bỏ lượt chạy hôm nay.")
                     return 3
             if HE_THONG == "egov" and not soi and token and not _egov_da_khao_sat_len_kho():
                 # Lần đầu chạy trên cổng mới: ghi lại cấu trúc cổng lên kho riêng tư để Claude hoàn thiện bộ đọc
@@ -2497,7 +2534,8 @@ def giu_phien():
             if can_dang_nhap(page):
                 log("Giữ phiên: phiên đã hết, cần đăng nhập lại.")
                 thong_bao_windows(f"Bot {TEN_HE_THONG}", f"Phiên {TEN_HE_THONG} đã hết hạn. Mở dang-nhap-lan-dau.bat để đăng nhập lại.")
-                telegram(f"Bot {TEN_HE_THONG}: phiên đăng nhập đã hết hạn (phát hiện lúc giữ phiên). Hãy đăng nhập lại trên máy cơ quan.")
+                canh_bao(f"Bot {TEN_HE_THONG}: phiên đăng nhập đã hết hạn",
+                         "Phát hiện lúc giữ phiên. Hãy đăng nhập lại trên máy cơ quan (dang-nhap-lan-dau.bat).")
                 return 3
             log("Giữ phiên: OK")
         finally:
@@ -5780,6 +5818,7 @@ def main():
     ap.add_argument("--soi", action="store_true")
     ap.add_argument("--ngay", type=int, help="quét N ngày gần nhất (mặc định 3; chạy bù lần đầu dùng 30)")
     ap.add_argument("--kiem-tra-token", action="store_true")
+    ap.add_argument("--thu-gmail", action="store_true", help="gửi một thư thử bằng cấu hình Gmail trong config.json")
     ap.add_argument("--xuat-phien", action="store_true", help="đưa phiên đăng nhập hiện tại lên GitHub Secret")
     ap.add_argument("--online", action="store_true", help="chạy trên GitHub bằng phiên đã xuất (không đăng nhập)")
     ap.add_argument("--tim", metavar="TRICH_DAN_JSON",
@@ -5813,6 +5852,10 @@ def main():
     try:
         if a.kiem_tra_token:
             return kiem_tra_token()
+        if a.thu_gmail:
+            ok = gui_gmail("Bot: thư thử cảnh báo", "Cấu hình Gmail của bot dùng được.")
+            print("GMAIL OK" if ok else "GMAIL CHUA DUNG DUOC (thieu gmail_gui / gmail_mat_khau_ung_dung, hoac sai mat khau ung dung)")
+            return 0 if ok else 1
         if a.dang_nhap:
             return dang_nhap_lan_dau()
         if a.giu_phien:
@@ -5842,7 +5885,7 @@ def main():
                           gom=not a.khong_gom, gom_toi_da=a.gom_toi_da)
     except Exception as e:
         log("LỖI:", repr(e))
-        telegram(f"Bot {TEN_HE_THONG} lỗi: {e!r}")
+        canh_bao(f"Bot {TEN_HE_THONG} lỗi", repr(e))
         return 1
 
 

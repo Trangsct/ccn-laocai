@@ -78,7 +78,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.9 (06/12/2026)"
+PHIEN_BAN = "0.5.10 (06/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -1410,6 +1410,7 @@ def chay_thu(botd):
     assert v == [("quet", {"ngay": 7})], v                                                  # chiều: quét 7 ngày lần 2
     assert L(datetime(2026, 10, 2, 17, 5), {"quet_luc": "2026-10-02T16:41", "viec_luc": "2026-10-02T05:51",
                                             "giu_phien_luc": "2026-10-02T17:01"}) == []    # đã quét chiều thì thôi
+    _thu_kiem_token()
     # bê văn bản cũ: mỗi đêm 22:15-05:30 một lượt, kể cả cuối tuần; đêm đã chạy thì thôi
     assert L(datetime(2026, 10, 30, 22, 20), {"quet_luc": "2026-10-30T16:31", "viec_luc": "2026-10-30T05:51",
                                               "viec_toi_luc": "2026-10-30T18:20"}) == ["lay-lui"]
@@ -1693,6 +1694,126 @@ def chay_thu(botd):
     return 0
 
 
+# ---------------------------------------------------------------- token GitHub hỏng (0.5.10, 06/12/2026)
+# Vụ 05/12/2026: Bạn tạo lại (regenerate) các token lúc 10:52, token cũ trong config.json chết; TAY ghi khoảng 500 traceback
+# "GitHub 401" mỗi ngày suốt hai ngày mà không ai biết: telegram_chat_id trống (nay cảnh báo qua Gmail), nhịp tim không lên được kho, và TAY chỉ đọc
+# token lúc khởi động nên dán token mới vào config.json cũng chưa ăn.
+# Nay đầu mỗi vòng: (1) config.json có token khác thì nạp luôn, không cần khởi động lại; (2) thử một lệnh GitHub nhẹ;
+# hỏng (401/403, hoặc không thấy kho việc) thì chỉ giữ phiên egov1 (việc trên máy), bỏ phần cần kho, ghi một dòng log
+# thay cho traceback, báo Gmail (không có thì Telegram) + thông báo Windows mỗi BAO_TOKEN_HONG_GIO giờ; thông lại báo một lần.
+BAO_TOKEN_HONG_GIO = 6
+HUONG_DAN_TOKEN = ("Lấy token mới tại github.com/settings/personal-access-tokens (quyền Contents đọc ghi cho "
+                   f"{KHO_MA}, {KHO_VIEC}) rồi chạy cai-tay.bat hoặc sửa github_token trong config.json; "
+                   "TAY tự nạp ở vòng sau, không cần khởi động lại.")
+
+
+def _canh_bao(botd, tieu_de, noi_dung):
+    if hasattr(botd, "canh_bao"):
+        return botd.canh_bao(tieu_de, noi_dung)
+    botd.telegram(f"{tieu_de}: {noi_dung}")
+    return False
+
+
+def kiem_token(botd, gh, chuong, may: str) -> bool:
+    """Trả True nếu token dùng được (hoặc chỉ mất mạng: để vòng chạy như cũ), False nếu token hỏng."""
+    moi = (botd.doc_config().get("github_token") or "").strip()
+    if moi and moi != gh.token:
+        gh.token = moi
+        if chuong is not None:
+            chuong.token, chuong.etag = moi, None
+        log("Đã nạp github_token mới từ config.json.")
+    ly_do = ""
+    try:
+        if gh.api("GET", f"https://api.github.com/repos/{OWNER}/{KHO_VIEC}") is None:
+            ly_do = f"token không thấy kho {KHO_VIEC} (thiếu quyền kho)"
+    except RuntimeError as e:
+        m = re.match(r"GitHub (401|403)\b", str(e))
+        if not m:
+            return True
+        ly_do = "GitHub 401: token sai hoặc đã bị tạo lại, hết hạn" if m.group(1) == "401" else "GitHub 403: token thiếu quyền"
+    except Exception:
+        return True                                  # mất mạng: không phải lỗi token
+    tt = doc_trang_thai()
+    bay_gio = datetime.now()
+    if not ly_do:
+        if tt.get("token_hong_tu"):
+            log(f"Token GitHub dùng lại được (hỏng từ {tt['token_hong_tu']}).")
+            _canh_bao(botd, f"TAY {may}: token GitHub đã dùng lại được", f"Hỏng từ {tt['token_hong_tu']}, nay đã thông.")
+            ghi_trang_thai(token_hong_tu="", token_bao_luc="")
+        return True
+    tu = tt.get("token_hong_tu") or bay_gio.isoformat(timespec="minutes")
+    if not tt.get("token_hong_tu"):
+        ghi_trang_thai(token_hong_tu=tu)
+        log(f"Token GitHub hỏng: {ly_do}. {HUONG_DAN_TOKEN}")
+    else:
+        log(f"Token GitHub vẫn hỏng (từ {tu}) - chỉ giữ phiên, bỏ phần cần kho.")
+    try:
+        bao_luc = datetime.fromisoformat(tt["token_bao_luc"]) if tt.get("token_bao_luc") else None
+    except ValueError:
+        bao_luc = None
+    if bao_luc is None or bay_gio - bao_luc >= timedelta(hours=BAO_TOKEN_HONG_GIO):
+        da_gui = _canh_bao(botd, f"TAY {may}: token GitHub hỏng",
+                           f"{ly_do}, từ {tu}. Nhận việc, đẩy kết quả, tự cập nhật đều đang dừng.\n\n{HUONG_DAN_TOKEN}")
+        if hasattr(botd, "thong_bao_windows"):
+            # PowerShell bọc chuỗi trong nháy đơn: không dùng dấu nháy trong nội dung
+            botd.thong_bao_windows("TAY: token GitHub hong", "Chay cai-tay.bat de nhap token moi. TAY dang dung nhan viec.")
+        if not da_gui:
+            log("  (Chưa gửi được Gmail: thêm gmail_gui, gmail_mat_khau_ung_dung vào config.json - xem cai-tay.bat.)")
+        ghi_trang_thai(token_bao_luc=bay_gio.isoformat(timespec="minutes"))
+    return False
+
+
+def vong_khi_token_hong(botd, gh):
+    """Token hỏng: chỉ làm việc thuần trên máy (giữ phiên egov1) để phiên không rơi thêm."""
+    for loai, yc in viec_theo_lich(datetime.now(), doc_trang_thai()):
+        if loai == "giu-phien":
+            try:
+                log("Theo lịch: giu-phien -> " + lam_viec(botd, gh, loai, yc, False))
+            except Exception:
+                log("LỖI giữ phiên:", traceback.format_exc())
+    don_log()
+
+
+def _thu_kiem_token():
+    """Phép thử cho --chay-thu: không gọi mạng, giữ nguyên trạng thái token thật trên máy."""
+    giu = {k: doc_trang_thai().get(k, "") for k in ("token_hong_tu", "token_bao_luc")}
+    tin, toast = [], []
+
+    class B:
+        cfg = {"github_token": "moi", "telegram_token": "t", "telegram_chat_id": "1"}
+        doc_config = lambda self: dict(self.cfg)
+        canh_bao = lambda self, a, b: tin.append(f"{a}: {b}") or True
+        thong_bao_windows = lambda self, a, b: toast.append(a)
+
+    class G:
+        token, loi, tra = "cu", None, {}
+
+        def api(self, *a):
+            if self.loi:
+                raise self.loi
+            return self.tra
+
+    class C:
+        token, etag = "cu", "x"
+
+    b, g, c = B(), G(), C()
+    try:
+        ghi_trang_thai(token_hong_tu="", token_bao_luc="")
+        assert kiem_token(b, g, c, "m") and g.token == c.token == "moi" and c.etag is None and not tin
+        g.loi = RuntimeError("GitHub 401: b'Bad credentials'")
+        assert not kiem_token(b, g, c, "m") and len(tin) == 1 and "401" in tin[0] and toast
+        assert not kiem_token(b, g, c, "m") and len(tin) == 1                       # chưa đủ 6 giờ: không báo lại
+        g.loi = RuntimeError("GitHub 500: b''")
+        assert kiem_token(b, g, c, "m") and len(tin) == 1                           # lỗi khác: không coi là token hỏng
+        g.loi = None
+        assert kiem_token(b, g, c, "m") and len(tin) == 2 and "dùng lại" in tin[1]
+        assert not doc_trang_thai().get("token_hong_tu")
+        g.tra = None
+        assert not kiem_token(b, g, c, "m") and "thiếu quyền kho" in tin[2]         # 404: token không thấy kho việc
+    finally:
+        ghi_trang_thai(**giu)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mot-lan", action="store_true")
@@ -1724,7 +1845,9 @@ def main():
         try:
             KHOA.parent.mkdir(parents=True, exist_ok=True)
             KHOA.write_text(str(os.getpid()))
-            if mot_vong(botd, gh, may):
+            if not kiem_token(botd, gh, chuong, may):
+                vong_khi_token_hong(botd, gh)
+            elif mot_vong(botd, gh, may):
                 log("Mã đã đổi - khởi động lại.")
                 os.environ["TAY_PID_CU"] = str(os.getpid())
                 os.execv(sys.executable, [sys.executable] + sys.argv)
