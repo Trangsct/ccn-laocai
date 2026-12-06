@@ -309,6 +309,13 @@ chứng nhận, quyết định, kế hoạch, thông báo, tờ trình, báo c�
 sau). `bu_van_ban_di.py` (kho vlncn-laocai) KHÔNG đổi: công văn SCT-CN vẫn ở bậc 1 vì khâu tự đóng việc cần văn bản đi trả lời.
 Chạy `tay.py --chay-thu` trên Linux sinh thư mục rác `tay/C:\du-an/…` — đã chặn trong `.gitignore`, đừng `git add -A` trước khi xóa.
 
+**TAY 0.5.7 (06/12/2026, Bạn: "nhất trí, tiếp tục").** Đêm 05/12 lượt bê văn bản cũ mở 282, lấy 170, lỗi 112 — 86 lỗi là văn bản ĐI cũ
+chuyển từ vOffice: mã guid toàn chữ số (vd 2969074 = 5667/QĐ-SCT) nên bot không mở thẳng (chỉ nhận mã 32 ký tự), đi tìm trên danh
+sách, "không thấy dòng", ~50 giây mỗi văn bản. `la_ma_van_ban_di` (hàm thuần, có phép thử) nhận cả mã chữ số → mở thẳng
+`/document/xem-di-360-xem?documentId=<mã>` (soi 22/11/2026: trang hiện đủ tệp). Trong lượt bê văn bản cũ (`_EGOV_KHONG_TIM_DANH_SACH`),
+văn bản đi có mã mà trang không có tệp thì ghi lỗi, không tìm lại trên danh sách. `LAY_LUI_BO_DOC` 4 → 5: danh sách đọc lại và
+văn bản lỗi các lượt trước được thử lại ngay đêm sau.
+
 **Vercel dựng lại cả trang web mỗi lần sửa bot (phát hiện 19/11/2026, Vercel báo dùng 75% dung lượng 10 GB).** `.vercelignore` có dòng `.git`
 nên bước `ignoreCommand` không còn kho git → `git rev-parse` lỗi → luôn dựng: mỗi bản TAY tạo 2 lượt dựng (preview + production) của toàn bộ
 trang (~100 MB), 27 lượt trong 7 ngày. Đã bỏ dòng `.git` khỏi `.vercelignore`; `ignoreCommand` (≤ 256 ký tự) nay: có git thì so tệp đổi

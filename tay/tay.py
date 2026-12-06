@@ -78,7 +78,7 @@ for _luong in (sys.stdout, sys.stderr):
         pass
 
 CHU_KY_PHUT = 10
-PHIEN_BAN = "0.5.6 (05/12/2026)"
+PHIEN_BAN = "0.5.7 (06/12/2026)"
 OWNER = "Trangsct"
 KHO_MA = "ccn-laocai"          # công khai: tay.py, bot-data360x.py
 KHO_VIEC = "vlncn-laocai"      # riêng tư: yeu-cau/, theo-doi/, trang-thai/
@@ -1052,6 +1052,11 @@ def chay_thu(botd):
     assert tl({"so_ky_hieu": "12/2026/QĐ-UBND"}) == 1 and tl({"so_ky_hieu": "x", "loai": "Quyết định QPPL"}) == 1
     assert tl({"so_ky_hieu": "10349/UBND-TH"}) == 3 and tl({"so_ky_hieu": "7485/SCT-CN", "loai": "Công văn"}) == 3
     assert tl({"so_ky_hieu": "16/NQ-HĐND"}) == 2 and tl({"so_ky_hieu": "9/BB-SCT", "loai": "Biên bản"}) == 2
+    # 0.5.7: văn bản đi mã vOffice (toàn chữ số) cũng mở thẳng trang xem-di-360-xem
+    lm = botd.la_ma_van_ban_di
+    assert lm("2969074") and lm("619E51D0F39F77B1E06348FE280ABD14") and lm("5f09e5c89c565bf0e06338fe280ada3d")
+    assert not lm("") and not lm(None) and not lm("12") and not lm("vb-khong-so") and not lm("619E51D0F39F")
+    assert not botd._EGOV_KHONG_TIM_DANH_SACH["bat"]
     k = lambda vb: botd.lay_lui_thu_tu(vb, uu)
     qd = {"so_ky_hieu": "8/QĐ-SCT", "ngay_ban_hanh": "01/01/2025", "trich_yeu": "Về việc phê duyệt kế hoạch"}
     cv = {"so_ky_hieu": "12406/UBND-XD", "ngay_ban_hanh": "30/11/2026", "trich_yeu": "Về hạ tầng"}

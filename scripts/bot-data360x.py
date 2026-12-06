@@ -3627,6 +3627,15 @@ def _egov_fetch(page, url):
     return b, _ten_tu_cd(r.get("cd", ""), url, "")
 
 
+_EGOV_KHONG_TIM_DANH_SACH = {"bat": False}     # 0.5.7: bật trong lượt bê văn bản cũ (lay_lui)
+
+
+def la_ma_van_ban_di(ma) -> bool:
+    """Mã guid văn bản đi mở thẳng được ở /document/xem-di-360-xem: 32 ký tự hex (văn bản soạn trên egov1) hoặc toàn chữ
+    số (văn bản chuyển từ vOffice). Hàm thuần."""
+    return bool(re.fullmatch(r"[0-9A-Fa-f]{32}|\d{4,12}", str(ma or "")))
+
+
 def _egov_mo_va_tai_tep(ctx, page, vb, soi_dir=None):
     """Như _egov_mo_va_tai_tep_mot; văn bản cũ chuyển từ Data360X (documentId toàn chữ số) mà trang xem-den-xem không có tệp
     thì thử trang xem-den-360-xem (vụ 06–09/11/2026: 6.525 văn bản số chỉ 6 có toàn văn; Bạn báo 09/11/2026 "đã chuyển hết
@@ -3636,8 +3645,11 @@ def _egov_mo_va_tai_tep(ctx, page, vb, soi_dir=None):
         # Văn bản ĐI lấy từ API danh sách không có đường dẫn; tìm lại trên danh sách thường không thấy dòng (vụ 11/11/2026:
         # 6674, 5763/GP-SCT "không thấy dòng ... để mở chi tiết" -> không tải được PDF giấy phép). 240 văn bản đi đã lấy
         # được đều ở trang /document/xem-di-360-xem?documentId=<mã 32 ký tự> -> mở thẳng trang đó trước, không có tệp thì về cách cũ.
+        # 0.5.7: văn bản đi cũ chuyển từ vOffice có mã guid toàn chữ số (vd 2969074 = 5667/QĐ-SCT, soi 22/11/2026: trang
+        # xem-di-360-xem?documentId=2969074 hiện đủ 4 tệp) -> cũng mở thẳng. Đêm 05/12/2026 lượt bê văn bản cũ có 86 văn bản
+        # đi loại này đi tìm trên danh sách, "không thấy dòng", mỗi văn bản mất ~50 giây.
         ma = str(vb.get("id_data360x") or "")
-        if vb.get("nguon") == "di" and not vb.get("url_chi_tiet") and re.fullmatch(r"[0-9A-Fa-f]{32}", ma):
+        if vb.get("nguon") == "di" and not vb.get("url_chi_tiet") and la_ma_van_ban_di(ma):
             vb["url_chi_tiet"] = f"{EGOV_GOC}/document/xem-di-360-xem?documentId={ma}"
             try:
                 _egov_mo_va_tai_tep_mot(ctx, page, vb, soi_dir)
@@ -3647,6 +3659,10 @@ def _egov_mo_va_tai_tep(ctx, page, vb, soi_dir=None):
                 log(f"    văn bản đi {vb.get('so_ky_hieu')}: lấy được qua trang xem-di-360-xem")
                 return
             vb["url_chi_tiet"] = ""
+            if _EGOV_KHONG_TIM_DANH_SACH["bat"]:
+                # lượt bê văn bản cũ: tìm lại trên danh sách gần như không bao giờ ra (đêm 05/12: 0/86) -> ghi lỗi, đi tiếp
+                log(f"    văn bản đi {vb.get('so_ky_hieu')}: trang xem-di-360-xem không có tệp - bỏ qua, không tìm trên danh sách")
+                return
         _egov_mo_va_tai_tep_mot(ctx, page, vb, soi_dir)
         return
     # văn bản số (Data360X cũ): trang 360 trước — lượt 09/11/2026 22:45 lấy được 8/8 qua trang này; không có thì về trang thường
@@ -4762,7 +4778,7 @@ LAY_LUI_TRANG_API = 8000        # trần số trang mỗi chiều đến/đi. L�
                                 # đủ 4.000 dòng. 8.000 trang x 10 dòng = 80.000 dòng; vẫn dừng sớm khi gặp ngày cũ hơn tu_ngay
                                 # hoặc đã đủ "total" (rà soát VTVL cần văn bản đi từ 01/10/2025, 02/11/2026)
 LAY_LUI_CHUA_DOC_NGAY = 30      # văn bản đến CHƯA ĐỌC nhận trong 30 ngày gần đây: không mở (giữ dấu chưa đọc cho Bạn)
-LAY_LUI_BO_DOC = 4               # tăng khi sửa bộ đọc danh sách -> danh sách lưu trên máy đọc lại ngay (30/10/2026: API POST; 02/11/2026: trần 8.000 trang, nhật ký phân trang)
+LAY_LUI_BO_DOC = 5               # tăng khi sửa bộ đọc danh sách -> danh sách lưu trên máy đọc lại ngay, văn bản lỗi được thử lại (30/10/2026: API POST; 02/11/2026: trần 8.000 trang, nhật ký phân trang; 06/12/2026: thử lại văn bản đi mã vOffice)
 LAY_LUI_DIA_TRONG_GB = 20       # ổ còn dưới 20 GB thì không cất tệp gốc nữa, chỉ lấy chữ
 
 
@@ -4980,7 +4996,16 @@ def day_tep_goc(so_phut=20, toi_da=600, moi_goi=25) -> int:
     return so
 
 
-def lay_lui(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None, phan=None):
+def lay_lui(*a, **k):
+    """Như _lay_lui_chay; trong lượt này văn bản đi có mã mà trang chi tiết không có tệp thì không tìm lại trên danh sách."""
+    _EGOV_KHONG_TIM_DANH_SACH["bat"] = True
+    try:
+        return _lay_lui_chay(*a, **k)
+    finally:
+        _EGOV_KHONG_TIM_DANH_SACH["bat"] = False
+
+
+def _lay_lui_chay(tu_ngay=None, so_gio=LAY_LUI_GIO, toi_da=None, moi_vong=None, phan=None):
     """--lay-lui: bê văn bản cũ trên egov1 vào kho riêng tư (chữ) + máy (tệp gốc). Chạy nhiều đêm, nhớ chỗ đã làm.
     moi_vong: hàm gọi trước mỗi văn bản; trả True thì dừng sớm (TAY nhường cho yêu cầu Bạn/Claude vừa gửi).
     phan: (số máy, thứ tự máy này) hoặc hàm trả cặp đó (TAY 0.5.5, hai máy cùng bê thì mỗi máy một nửa hàng)."""
