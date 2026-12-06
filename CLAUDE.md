@@ -316,6 +316,16 @@ sách, "không thấy dòng", ~50 giây mỗi văn bản. `la_ma_van_ban_di` (h�
 văn bản đi có mã mà trang không có tệp thì ghi lỗi, không tìm lại trên danh sách. `LAY_LUI_BO_DOC` 4 → 5: danh sách đọc lại và
 văn bản lỗi các lượt trước được thử lại ngay đêm sau.
 
+**TAY 0.5.8 (06/12/2026, Bạn: "làm công cụ ghi lịch sử antigravity").** Hook sổ bộ nhớ chung trên máy (`phien.py cuoi-luot`) không ghi
+được mục nào từ 22/11/2026 → `ghi_lich_su_ide` (gọi mỗi vòng, tự giãn 30 phút): đọc `%USERPROFILE%\.claude\projects\*\*.jsonl` đã im
+5 phút và đổi so với lần ghi trước (sổ `bot-profile\lich-su-ide.json`; lần đầu nạp 30 ngày, tối đa 40 phiên/lượt), tải thư mục skill
+`bo-nho-chung-sct-vn` + `plugin.json` + `marketplace.json` của kho vlncn-laocai vào thư mục tạm, dựng mục bằng CHÍNH `phien.py` của sổ
+(`doc_phien`, `muc_tu_phien`, `ghi_muc`, `dung_moi_nhat`, `tang_phien_ban` — một nguồn, sửa định dạng ở phien.py), đẩy MỘT commit
+"bo-nho-chung: TAY <máy> ghi N phiên…" lên main. Mã mục = 8 ký tự đầu mã phiên nên hook và TAY cùng ghi cũng không trùng. Không nạp hộp
+thư Google Drive (tệp bị chuyển trước khi commit chắc chắn). Hàm thuần `phien_ide_can_ghi` có phép thử. Tắt trên một máy:
+`"lich_su_ide": false`; thư mục khác: `"lich_su_ide_thu_muc"` trong config.json. Lượt bê văn bản cũ chạy đêm giữ vòng lặp nên phiên đêm
+được ghi khi lượt xong.
+
 **Vercel dựng lại cả trang web mỗi lần sửa bot (phát hiện 19/11/2026, Vercel báo dùng 75% dung lượng 10 GB).** `.vercelignore` có dòng `.git`
 nên bước `ignoreCommand` không còn kho git → `git rev-parse` lỗi → luôn dựng: mỗi bản TAY tạo 2 lượt dựng (preview + production) của toàn bộ
 trang (~100 MB), 27 lượt trong 7 ngày. Đã bỏ dòng `.git` khỏi `.vercelignore`; `ignoreCommand` (≤ 256 ký tự) nay: có git thì so tệp đổi
